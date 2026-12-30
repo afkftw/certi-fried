@@ -1,6 +1,7 @@
 name: Release
 on:
   push: { tags: ['v*'] }
+  pull_request: # builds and tests everything, publishes nothing
 permissions: { contents: read }
 jobs:
   build:
@@ -17,6 +18,7 @@ jobs:
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - name: The tag must match the app version
+        if: github.ref_type == 'tag'
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm test
       - run: npm run build
@@ -30,13 +32,79 @@ jobs:
             release/*.exe
             release/*.blockmap
             release/latest*.yml
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21, cache: gradle }
+      - run: npm ci
+      - run: npm run android:sync
+      - name: Build the test version
+        run: ./gradlew assembleDebug --no-daemon
+        working-directory: android
+      - name: Build the signed version
+        # Pull requests from forks have no access to the key.
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        working-directory: android
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KEY"
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/release.p12"
+          printf %s "$KEY" | base64 -d > "$ANDROID_KEYSTORE"
+          ./gradlew assembleRelease --no-daemon
+          rm "$ANDROID_KEYSTORE"
+          mkdir -p ../apk
+          cp app/build/outputs/apk/release/app-release.apk "../apk/certi-fried-$(node -p "require('../package.json').version").apk"
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs ../apk/*.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android-debug, path: android/app/build/outputs/apk/debug/app-debug.apk, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('apk/*.apk') != ''
+        with: { name: android, path: apk/*.apk }
+  android-test:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'android*', path: files, merge-multiple: true }
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          disable-animations: true
+          script: |
+            node test/android.mjs files/app-debug.apk shots
+            sh test/android-release.sh files shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: phone-screenshots, path: shots }
   publish:
-    needs: build
+    needs: [build, android, android-test]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@v4
-        with: { path: files, merge-multiple: true }
-      - run: ls -l files && test -f files/latest.yml && test -f files/latest-linux.yml
+        with: { path: all }
+      - run: |
+          mkdir files && cp all/ubuntu-latest/* all/windows-latest/* all/android/*.apk files/
+          ls -l files && test -f files/latest.yml && test -f files/latest-linux.yml
       - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "Certi-Fried ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
         env: { GH_TOKEN: '${{ github.token }}' }

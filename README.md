@@ -10,9 +10,9 @@ Download from this repository's **Releases** page.
 | --- | --- | --- |
 | Ubuntu | `certi-fried-<version>.deb` | `sudo apt install ./certi-fried-<version>.deb` |
 | Windows | `certi-fried-setup-<version>.exe` | Run it. It is not code-signed, so Windows warns the first time |
-| Android | not released yet | The project is in `android/`, see Build |
+| Android | `certi-fried-<version>.apk` | Open it on the phone. Android asks once to allow installs from your browser |
 
-After that the app offers new versions itself, in the sidebar and under Settings, Updates. Nothing is downloaded until you agree. On Ubuntu, installing asks for your password.
+After that the app offers new versions itself, in the sidebar and under Settings, Updates. Nothing is downloaded until you agree. On Ubuntu, installing asks for your password. On Android, the new version downloads in the browser and you open it to install.
 
 ## Connect your NAS
 
@@ -70,6 +70,8 @@ npm version patch     # or minor; commits and tags
 git push --follow-tags
 ```
 
-The tag starts `.github/workflows/release.yml`, which tests, builds for Ubuntu and Windows, and publishes only if both succeed. Installed apps then offer the update.
+The tag starts `.github/workflows/release.yml`, which tests, builds for Ubuntu, Windows and Android, tries the Android app on a virtual phone, and publishes only if everything succeeds. Installed apps then offer the update.
+
+The Android app is signed with the key in the repository secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Keep a backup: without that key, installed phones cannot be updated.
 
 `test/update.mjs` checks updating between two locally built packages.
