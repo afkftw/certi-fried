@@ -1,0 +1,75 @@
+# Certi-Fried
+
+Nested Markdown notes for Ubuntu, Windows and Android, synced through your own NAS.
+
+## Install
+
+Download from this repository's **Releases** page.
+
+| System | File | How |
+| --- | --- | --- |
+| Ubuntu | `certi-fried-<version>.deb` | `sudo apt install ./certi-fried-<version>.deb` |
+| Windows | `certi-fried-setup-<version>.exe` | Run it. It is not code-signed, so Windows warns the first time |
+| Android | not released yet | The project is in `android/`, see Build |
+
+After that the app offers new versions itself, in the sidebar and under Settings, Updates. Nothing is downloaded until you agree. On Ubuntu, installing asks for your password.
+
+## Connect your NAS
+
+Make one empty folder for notes, for example `Notes`, and use that same folder on every device.
+
+- **WebDAV (all devices).** Turn on the WebDAV service on the NAS, then in Certi-Fried open Settings and enter the full address including the folder, such as `https://nas.local:5006/home/Notes`. Prefer `https` with a certificate your devices trust. Self-signed certificates are refused.
+- **Mounted share (computers only).** Mount the share as usual, choose "Folder or mounted share" and pick the folder.
+
+Away from home, reach the NAS through its VPN. Notes always work offline and sync later. On Android, syncing happens while the app is open.
+
+### What is on the NAS
+
+```
+Notes/
+  Work/Projects/Plan.md    a notebook is a folder, a note is a Markdown file
+  _attachments/            pictures and files
+  _trash/                  trashed notes
+  _inbox/                  drop .md or .txt here to import them into "Inbox"
+  _tansu.json              marks the folder; do not delete it
+```
+
+You can edit the files with any other Markdown app. If two devices change the same note, both versions are kept. If the folder is suddenly empty, for example because a share is not mounted, sync stops and changes nothing. Sync is not a backup: keep NAS snapshots on. Attachments no longer used by any note are left in place.
+
+## IFTTT
+
+**Certi-Fried to other apps.** Needs an IFTTT plan that includes Webhooks.
+
+1. In IFTTT create an applet: If "Webhooks: Receive a web request" with event name `certifried_note`, then your note app's "create note" action. Title = Value1, text = Value2.
+2. In Certi-Fried, Settings, IFTTT: paste your Webhooks key, add a rule, press "Send test".
+
+A rule fires when a note is created, edited or gets a tag. It sends a new item each time and does not update what it sent earlier, so the tag rule is the best start.
+
+**Other apps to Certi-Fried.** IFTTT cannot reach into a home network, so choose one:
+
+- Let the applet save a text file to a cloud drive, and let your NAS's cloud-sync tool copy that folder to `Notes/_inbox`.
+- Run `bridge/server.mjs` on the NAS and publish it through an HTTPS reverse proxy. This exposes a service to the internet, so use a long random token:
+  `docker run -d -p 8787:8787 -e TANSU_TOKEN=... -e TANSU_NOTES=/notes -v /path/to/Notes:/notes -v ./bridge:/app node:24-alpine node /app/server.mjs`
+  Applet action "Make a web request": POST, `application/json`, header `Authorization: Bearer <token>`, body `{"title":"...","body":"...","tags":"ifttt","notebook":"Web"}`.
+
+## Build
+
+```
+npm ci
+npm test              # sync, IFTTT, search
+npm run test:app      # drives the real desktop app
+npm run dist:linux
+npm run dist:win
+npm run dist:android  # needs JDK 21 and the Android SDK
+```
+
+## Release a new version
+
+```
+npm version patch     # or minor; commits and tags
+git push --follow-tags
+```
+
+The tag starts `.github/workflows/release.yml`, which tests, builds for Ubuntu and Windows, and publishes only if both succeed. Installed apps then offer the update.
+
+`test/update.mjs` checks updating between two locally built packages.

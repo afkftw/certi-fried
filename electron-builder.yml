@@ -1,0 +1,22 @@
+appId: app.tansu.notes
+productName: Certi-Fried
+directories: { output: release, buildResources: build }
+# The interface is bundled into dist; the only run-time package is the updater.
+files: [dist/**, electron/**, package.json]
+# Installed apps look here for new versions.
+publish: { provider: github, owner: afkftw, repo: certi-fried }
+linux:
+  category: Office
+  executableName: certi-fried
+  syncDesktopName: true
+  icon: build/icon.png
+  target: [deb]
+  artifactName: "${name}-${version}.${ext}"
+deb:
+  maintainer: "Certi-Fried <certi-fried@localhost>"
+  # Installing this replaces the package from before the rename.
+  fpm: ["--replaces", "tansu", "--conflicts", "tansu"]
+win:
+  icon: build/icon.png
+  target: [nsis]
+nsis: { artifactName: "${name}-setup-${version}.${ext}", oneClick: false, allowToChangeInstallationDirectory: true, perMachine: false }
