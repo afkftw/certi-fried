@@ -26,7 +26,9 @@ try {
   const shot = (n) => device.screenshot({ path: path.join(shots, n + '.png') });
   const start = async () => {
     adb('shell', 'am', 'force-stop', PKG); adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`);
-    const page = await (await device.webView({ pkg: PKG })).page(); page.setDefaultTimeout(20000);
+    // Name this exact process: right after a restart the stopped one is still listed under the same package.
+    const pid = adb('shell', 'pidof', PKG).trim();
+    const page = await (await device.webView({ socketName: `webview_devtools_remote_${pid}` })).page(); page.setDefaultTimeout(20000);
     page.on('pageerror', (e) => { console.log('PAGE ERROR', e.message); process.exitCode = 1; });
     await page.waitForSelector('.home'); return page;
   };
@@ -56,6 +58,7 @@ try {
 } catch (e) {
   console.error('FAILED', e); process.exitCode = 1;
   await device?.screenshot({ path: path.join(shots, 'failure.png') }).catch(() => {});
-  console.log(adb('logcat', '-d', '-t', '400').split('\n').filter((l) => /Capacitor|AndroidRuntime|chromium|tansu/i.test(l)).slice(-60).join('\n'));
+  console.log('app process:', (() => { try { return adb('shell', 'pidof', PKG).trim(); } catch { return 'not running'; } })());
+  console.log(adb('logcat', '-d', '-t', '2000').split('\n').filter((l) => /Capacitor|AndroidRuntime|chromium|tansu/i.test(l)).slice(-60).join('\n'));
 }
 await device?.close(); server.stop(() => process.exit());
