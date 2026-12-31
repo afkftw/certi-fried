@@ -1,0 +1,64 @@
+// Drives the debug build on a connected phone or emulator, syncing with a WebDAV server on this computer.
+// Usage: node test/android.mjs <debug.apk> <screenshot folder>
+import { _android } from 'playwright';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+const dav = createRequire(import.meta.url)('webdav-server').v2;
+const [, , apk, shots] = process.argv; mkdirSync(shots, { recursive: true });
+const PKG = 'app.tansu.notes';
+const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8' });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const nas = mkdtempSync(path.join(tmpdir(), 'phone-nas-'));
+const users = new dav.SimpleUserManager(); const user = users.addUser('me', 'testpass1', false);
+const priv = new dav.SimplePathPrivilegeManager(); priv.setRights(user, '/', ['all']);
+const server = new dav.WebDAVServer({ port: 0, httpAuthentication: new dav.HTTPBasicAuthentication(users), privilegeManager: priv, requireAuthentification: true });
+await new Promise((ok) => server.setFileSystem('/', new dav.PhysicalFileSystem(nas), ok));
+const port = (await new Promise((ok) => server.start(ok))).address().port;
+const step = (s) => console.log('ok  ' + s);
+let device;
+try {
+  adb('install', '-r', apk);
+  [device] = await _android.devices(); device.setDefaultTimeout(60000);
+  const shot = (n) => device.screenshot({ path: path.join(shots, n + '.png') });
+  const start = async () => {
+    adb('shell', 'am', 'force-stop', PKG); adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`);
+    // Name this exact process: right after a restart the stopped one is still listed under the same package.
+    const pid = adb('shell', 'pidof', PKG).trim();
+    const page = await (await device.webView({ socketName: `webview_devtools_remote_${pid}` })).page(); page.setDefaultTimeout(20000);
+    page.on('pageerror', (e) => { console.log('PAGE ERROR', e.message); process.exitCode = 1; });
+    await page.waitForSelector('.home'); return page;
+  };
+  let p = await start(); await wait(1500); await shot('1-home'); step('starts');
+  const menu = async (name) => { await p.getByRole('button', { name: 'Open menu' }).click(); await p.locator('.sidebar').getByRole('button', { name, exact: true }).click(); };
+  await menu('Settings');
+  await p.getByLabel('Connect using').selectOption('webdav');
+  await p.getByLabel('Address').fill(`http://10.0.2.2:${port}/Notes`);
+  await p.getByLabel('User name').fill('me'); await p.getByLabel('Password', { exact: true }).fill('testpass1');
+  await p.getByRole('button', { name: 'Save and sync' }).click();
+  const synced = () => p.locator('.settings p[role=status]', { hasText: /Synced|Up to date/ }).first().waitFor();
+  await synced(); await shot('2-settings'); step('connects to WebDAV');
+  await menu('All notes'); await p.locator('.fab').click();
+  await p.getByLabel('Title').fill('From the phone'); await p.locator('.prose').click(); await p.keyboard.type('Typed **on** Android'); await wait(1200); await shot('3-note');
+  const file = path.join(nas, 'Notes', 'From the phone.md');
+  for (let i = 0; i < 40; i++) { try { if (/Typed/.test(readFileSync(file, 'utf8'))) break; } catch {} await wait(500); }
+  assert.match(readFileSync(file, 'utf8'), /Typed/); step('note reaches the NAS as Markdown: ' + readdirSync(path.join(nas, 'Notes')).join(', '));
+  adb('shell', 'input', 'keyevent', '4'); await wait(500); adb('shell', 'input', 'keyevent', '4'); await wait(800);
+  await p.locator('.list').waitFor(); step('back button returns to the list');
+  mkdirSync(path.join(nas, 'Notes/Work/Deep'), { recursive: true }); writeFileSync(path.join(nas, 'Notes/Work/Deep/From the NAS.md'), 'hello phone');
+  p = await start(); // password must come back from the keystore
+  await p.locator('.card', { hasText: 'From the NAS' }).first().waitFor(); await wait(500); await shot('4-home-synced'); step('password survives a restart, nested note arrives');
+  await menu('Settings'); await p.getByText(/latest version|is available/).waitFor(); step('update check: ' + await p.locator('section', { has: p.getByRole('heading', { name: 'Updates' }) }).locator('p').allInnerTexts().then((t) => t.join(' | ')));
+  await p.evaluate(() => window.open('https://example.com/', '_blank', 'noopener')); await wait(4000);
+  const top = adb('shell', 'dumpsys', 'activity', 'activities').split('\n').find((l) => /ResumedActivity/.test(l)) ?? ''; console.log('   ', top.trim());
+  assert(!top.includes(PKG)); step('links open outside the app');
+} catch (e) {
+  console.error('FAILED', e); process.exitCode = 1;
+  await device?.screenshot({ path: path.join(shots, 'failure.png') }).catch(() => {});
+  console.log('app process:', (() => { try { return adb('shell', 'pidof', PKG).trim(); } catch { return 'not running'; } })());
+  console.log(adb('logcat', '-d', '-t', '2000').split('\n').filter((l) => /Capacitor|AndroidRuntime|chromium|tansu/i.test(l)).slice(-60).join('\n'));
+}
+await device?.close(); server.stop(() => process.exit());

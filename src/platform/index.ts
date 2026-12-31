@@ -58,7 +58,41 @@ export async function setSecret(key: string, value: string): Promise<boolean> {
   return false;
 }
 
-export const updates = desktop?.update;
+const REPO = 'afkftw/certi-fried';
+const newer = (a: string, b: string) => { const [x, y] = [a, b].map((v) => v.split('.').map(Number)); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+
+/** Android only installs what the user opens, so an update is offered as a download in the browser. */
+function androidUpdates(): DesktopBridge['update'] {
+  let state: UpdateState = { state: 'none', version: '' };
+  let tell: (s: UpdateState) => void = () => {};
+  let url = '';
+  const set = (s: Omit<UpdateState, 'version'>) => { state = { ...s, version: state.version }; tell(state); };
+  const ready = import('@capacitor/app').then(({ App }) => App.getInfo()).then((i) => { state.version = i.version; });
+  const api = {
+    get: async () => { await ready; return state; },
+    listen: (f: typeof tell) => { tell = f; },
+    install: async () => {},
+    download: async () => { if (url) window.open(url, '_blank', 'noopener'); },
+    check: async () => {
+      if (state.state === 'checking') return;
+      await ready;
+      set({ state: 'checking' });
+      try {
+        const r = await http({ method: 'GET', url: `https://api.github.com/repos/${REPO}/releases/latest`, headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'certi-fried' } });
+        if (r.status !== 200) throw new Error(String(r.status));
+        const rel = JSON.parse(new TextDecoder().decode(r.body)) as { tag_name: string; assets: { browser_download_url: string }[] };
+        const next = rel.tag_name.replace(/^v/, '');
+        const apk = rel.assets.map((a) => a.browser_download_url).find((u) => u.startsWith(`https://github.com/${REPO}/releases/download/`) && u.endsWith('.apk'));
+        if (apk && /^\d+\.\d+\.\d+$/.test(next) && newer(next, state.version)) { url = apk; set({ state: 'available', next, message: `Version ${next} is available. It downloads in your browser. Open the file to install it over this one.` }); }
+        else set({ state: 'latest' });
+      } catch { set({ state: 'error', message: 'Could not check for updates.' }); }
+    },
+  };
+  setTimeout(() => void api.check(), 5000);
+  setInterval(() => { if (state.state !== 'available') void api.check(); }, 6 * 3600_000);
+  return api;
+}
+export const updates = desktop?.update ?? (kind === 'android' ? androidUpdates() : undefined);
 export const pickFolder = () => desktop?.pickFolder() ?? Promise.resolve(null);
 export const currentFolder = () => desktop?.folder() ?? Promise.resolve(null);
 

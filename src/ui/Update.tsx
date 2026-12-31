@@ -23,7 +23,7 @@ export function UpdateSection() {
   if (!updates) return null;
   const text = {
     unavailable: 'This copy cannot update itself.', none: 'Not checked yet.', checking: 'Checking…', latest: 'You have the latest version.',
-    available: `Version ${u.next} is available.`, downloading: `Downloading, ${u.percent ?? 0}%`, ready: `Version ${u.next} is ready. Restart to finish. Your computer may ask for your password.`, error: u.message,
+    available: u.message ?? `Version ${u.next} is available.`, downloading: `Downloading, ${u.percent ?? 0}%`, ready: `Version ${u.next} is ready. Restart to finish. Your computer may ask for your password.`, error: u.message,
   }[u.state];
   return (
     <section className="widget"><h2>Updates</h2>
