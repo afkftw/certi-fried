@@ -21,6 +21,9 @@ const port = (await new Promise((ok) => server.start(ok))).address().port;
 const step = (s) => console.log('ok  ' + s);
 let device;
 try {
+  // The emulator's own home screen sometimes hangs, and Android's message about it swallows the next key press.
+  // A crash of our app still fails the test, because the page goes away.
+  adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1');
   adb('install', '-r', apk);
   [device] = await _android.devices(); device.setDefaultTimeout(60000);
   const shot = (n) => device.screenshot({ path: path.join(shots, n + '.png') });
