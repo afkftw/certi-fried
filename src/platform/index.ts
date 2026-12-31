@@ -4,9 +4,14 @@ import type { Http, HttpResponse } from '../core/webdav';
 
 type FsReply<T> = { ok: T } | { changed: true } | { error: string };
 export interface UpdateState { state: 'unavailable' | 'none' | 'checking' | 'latest' | 'available' | 'downloading' | 'ready' | 'error'; version: string; next?: string; percent?: number; message?: string }
+export interface Certificate { host: string; fingerprint: string; name: string; expires: string; changed?: boolean }
+/** The server's certificate is not trusted. The user may approve exactly this one. */
+export class CertificateError extends Error { constructor(message: string, public certificate: Certificate) { super(message); } }
+interface Trust { accept(host: string, fingerprint: string): Promise<boolean>; list(): Promise<Certificate[]>; forget(host: string): Promise<void> }
 interface DesktopBridge {
+  trust: Trust;
   update: { get(): Promise<UpdateState>; check(): Promise<void>; download(): Promise<void>; install(): Promise<void>; listen(f: (s: UpdateState) => void): void };
-  http(r: { method: string; url: string; headers: Record<string, string>; body?: Uint8Array }): Promise<HttpResponse | { error: string }>;
+  http(r: { method: string; url: string; headers: Record<string, string>; body?: Uint8Array }): Promise<HttpResponse | { error: string; certificate?: Certificate }>;
   getSecret(k: string): Promise<string>;
   setSecret(k: string, v: string): Promise<boolean>;
   pickFolder(): Promise<string | null>;
@@ -15,6 +20,9 @@ interface DesktopBridge {
 }
 interface NativePlugin {
   http(r: { method: string; url: string; headers: Record<string, string>; body?: string }): Promise<{ status: number; headers: Record<string, string>; body: string }>;
+  trustAccept(o: { host: string; fingerprint: string }): Promise<{ ok: boolean }>;
+  trustList(): Promise<{ list: Certificate[] }>;
+  trustForget(o: { host: string }): Promise<void>;
   getSecret(o: { key: string }): Promise<{ value: string }>;
   setSecret(o: { key: string; value: string }): Promise<void>;
 }
@@ -34,16 +42,24 @@ const fromBase64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0
 export const http: Http = async (r) => {
   if (desktop) {
     const a = await desktop.http(r);
-    if ('error' in a) throw new Error(a.error);
+    if ('error' in a) throw a.certificate ? new CertificateError(a.error, a.certificate) : new Error(a.error);
     return a;
   }
   if (kind === 'android') {
-    const a = await native.http({ ...r, body: r.body && toBase64(r.body) });
+    const a = await native.http({ ...r, body: r.body && toBase64(r.body) }).catch((e: Error & { code?: string; data?: Certificate }) => {
+      throw e.code === 'CERTIFICATE' && e.data ? new CertificateError(e.message, e.data) : e;
+    });
     return { ...a, body: fromBase64(a.body) };
   }
   const a = await fetch(r.url, { method: r.method, headers: r.headers, body: r.body as BodyInit | undefined });
   return { status: a.status, headers: Object.fromEntries(a.headers), body: new Uint8Array(await a.arrayBuffer()) };
 };
+
+export const trust: Trust | undefined = desktop?.trust ?? (kind === 'android' ? {
+  accept: async (host, fingerprint) => (await native.trustAccept({ host, fingerprint })).ok,
+  list: async () => (await native.trustList()).list,
+  forget: (host) => native.trustForget({ host }),
+} : undefined);
 
 export async function getSecret(key: string): Promise<string> {
   if (desktop) return desktop.getSecret(key);

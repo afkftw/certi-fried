@@ -86,7 +86,7 @@ function SyncButton({ go, small }: { go: Go; small?: boolean }) {
   const Icon = { off: CloudOff, idle: Cloud, busy: RefreshCw, error: CloudAlert }[status.state];
   return (
     <button type="button" className={`sync ${status.state}`} title={status.message} aria-label={small ? status.message : undefined}
-      onClick={() => (status.state === 'off' ? go({ view: 'settings' }) : void store.syncNow())}>
+      onClick={() => (status.state === 'off' || status.certificate ? go({ view: 'settings' }) : void store.syncNow())}>
       <Icon size={17} />{!small && <span>{status.state === 'off' ? 'Set up sync' : status.message}{status.state === 'idle' && status.at && <small>{when(status.at)}</small>}</span>}
     </button>
   );

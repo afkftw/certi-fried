@@ -30,7 +30,7 @@ const nav = (page, name) => page.locator('.sidebar').getByRole('button', { name,
 const connect = async (page) => {
   await nav(page, 'Settings');
   await page.getByLabel('Connect using').selectOption('webdav');
-  await page.getByLabel('Address').fill(`http://127.0.0.1:${port}/Notes`);
+  await page.getByLabel('Address', { exact: true }).fill(`http://127.0.0.1:${port}/Notes`);
   await page.getByLabel('User name').fill('me');
   await page.getByLabel('Password', { exact: true }).fill('testpass1');
   await page.getByRole('button', { name: 'Save and sync' }).click();

@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -13,25 +14,40 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.text.SimpleDateFormat;
 import java.util.Iterator;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
+import okhttp3.internal.tls.OkHostnameVerifier;
 
 /** WebDAV needs HTTP methods the web view cannot send, and passwords belong in the Android keystore. */
 @CapacitorPlugin(name = "TansuNative")
 public class TansuNative extends Plugin {
 
     private static final String ALIAS = "tansu-secrets";
-    private final OkHttpClient client = new OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).callTimeout(90, TimeUnit.SECONDS).build();
+    private final OkHttpClient plain = new OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).callTimeout(90, TimeUnit.SECONDS).build();
 
     @PluginMethod
     public void http(PluginCall call) {
@@ -47,10 +63,15 @@ public class TansuNative extends Plugin {
                 b.header(k, headers.getString(k, ""));
             }
             b.method(method, data == null ? null : RequestBody.create(data, null));
-            client.newCall(b.build()).enqueue(new Callback() {
+            Request request = b.build();
+            String host = request.url().host();
+            seen.remove(host);
+            clientFor(host).newCall(request).enqueue(new Callback() {
                 @Override
                 public void onFailure(Call c, IOException e) {
-                    call.reject("Could not reach " + c.request().url().host() + " (" + e.getMessage() + ").");
+                    JSObject cert = seen.get(host);
+                    if (cert != null) call.reject("The security certificate of " + host + " is not trusted by this phone.", "CERTIFICATE", cert);
+                    else call.reject("Could not reach " + host + " (" + e.getMessage() + ").");
                 }
 
                 @Override
@@ -71,6 +92,128 @@ public class TansuNative extends Plugin {
         } catch (IllegalArgumentException e) {
             call.reject("That address is not valid: " + e.getMessage());
         }
+    }
+
+    // --- certificates --------------------------------------------------------
+    // Most NAS boxes make their own certificate. The user may approve one exact certificate for one host;
+    // everything else still needs one that Android trusts.
+
+    private final Map<String, JSObject> seen = new ConcurrentHashMap<>();
+    private final Map<String, OkHttpClient> clients = new ConcurrentHashMap<>();
+
+    private SharedPreferences pins() {
+        return getContext().getSharedPreferences("certificates", Context.MODE_PRIVATE);
+    }
+
+    private static String fingerprint(X509Certificate c) throws CertificateException {
+        try {
+            StringBuilder out = new StringBuilder();
+            for (byte x : MessageDigest.getInstance("SHA-256").digest(c.getEncoded())) out.append(out.length() == 0 ? "" : ":").append(String.format("%02X", x));
+            return out.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new CertificateException(e);
+        }
+    }
+
+    private boolean approved(String host, X509Certificate c) throws CertificateException {
+        String saved = pins().getString(host, null);
+        String fp = fingerprint(c);
+        try {
+            if (saved != null && new JSObject(saved).getString("fingerprint", "").equals(fp)) return true;
+        } catch (org.json.JSONException ignored) { /* treat as not approved */ }
+        SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT);
+        iso.setTimeZone(TimeZone.getTimeZone("UTC"));
+        JSObject info = new JSObject();
+        info.put("host", host);
+        info.put("fingerprint", fp);
+        Matcher cn = Pattern.compile("CN=([^,]+)").matcher(c.getSubjectX500Principal().getName());
+        info.put("name", cn.find() ? cn.group(1) : c.getSubjectX500Principal().getName());
+        info.put("expires", iso.format(c.getNotAfter()));
+        info.put("changed", saved != null);
+        seen.put(host, info);
+        return false;
+    }
+
+    private OkHttpClient clientFor(String host) {
+        return clients.computeIfAbsent(host, (h) -> {
+            try {
+                TrustManagerFactory f = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                f.init((KeyStore) null);
+                X509TrustManager system = (X509TrustManager) f.getTrustManagers()[0];
+                X509TrustManager tm = new X509TrustManager() {
+                    @Override
+                    public void checkClientTrusted(X509Certificate[] chain, String type) throws CertificateException {
+                        system.checkClientTrusted(chain, type);
+                    }
+
+                    @Override
+                    public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {
+                        try {
+                            system.checkServerTrusted(chain, type);
+                        } catch (CertificateException e) {
+                            if (!approved(h, chain[0])) throw e;
+                        }
+                    }
+
+                    @Override
+                    public X509Certificate[] getAcceptedIssuers() {
+                        return system.getAcceptedIssuers();
+                    }
+                };
+                SSLContext ssl = SSLContext.getInstance("TLS");
+                ssl.init(null, new TrustManager[] { tm }, null);
+                return plain.newBuilder().sslSocketFactory(ssl.getSocketFactory(), tm).hostnameVerifier((name, s) -> {
+                    if (OkHostnameVerifier.INSTANCE.verify(name, s)) return true;
+                    try {
+                        // A certificate made by the NAS rarely names its address; the exact match replaces that check.
+                        return name.equals(h) && approved(h, (X509Certificate) s.getPeerCertificates()[0]);
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }).build();
+            } catch (java.security.GeneralSecurityException e) {
+                return plain; // system rules only
+            }
+        });
+    }
+
+    /** Only a certificate this app itself just met can be approved, and only by the fingerprint that was shown. */
+    @PluginMethod
+    public void trustAccept(PluginCall call) {
+        String host = call.getString("host", "");
+        JSObject c = seen.get(host);
+        boolean ok = c != null && c.getString("fingerprint", "").equals(call.getString("fingerprint"));
+        if (ok) {
+            c.remove("changed");
+            pins().edit().putString(host, c.toString()).apply();
+            seen.remove(host);
+            clients.remove(host);
+        }
+        JSObject out = new JSObject();
+        out.put("ok", ok);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void trustList(PluginCall call) {
+        JSArray list = new JSArray();
+        for (Object v : pins().getAll().values()) {
+            try {
+                list.put(new JSObject(String.valueOf(v)));
+            } catch (org.json.JSONException ignored) { /* skip */ }
+        }
+        JSObject out = new JSObject();
+        out.put("list", list);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void trustForget(PluginCall call) {
+        String host = call.getString("host", "");
+        pins().edit().remove(host).apply();
+        OkHttpClient old = clients.remove(host);
+        if (old != null) old.connectionPool().evictAll();
+        call.resolve();
     }
 
     private SharedPreferences prefs() {

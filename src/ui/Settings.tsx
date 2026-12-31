@@ -6,6 +6,7 @@ import { cleanKey, validEvent, type Rule } from '../core/ifttt';
 import { currentFolder, getSecret, kind, pickFolder, setSecret } from '../platform';
 import { confirm, toast, when } from './bits';
 import { UpdateSection } from './Update';
+import { AskTrust, TrustedList } from './Trust';
 
 const NOT_KEPT = 'No system keyring was found, so this is only remembered until Certi-Fried closes.';
 
@@ -51,8 +52,10 @@ export function Settings() {
         {s.sync.mode === 'folder' && <div className="field"><span>Folder</span><div className="row"><code>{folder ?? 'None chosen'}</code><button type="button" className="btn" onClick={async () => { const f = await pickFolder(); if (f) { setFolder(f); await store.syncNow(); await store.syncNow(); } }}>Choose…</button></div></div>}
         {s.sync.mode !== 'off' && <>
           <label className="field"><span>Check for changes every</span><select value={s.sync.minutes} onChange={(e) => void setSync({ minutes: +e.target.value })}>{[1, 5, 15, 60].map((m) => <option key={m} value={m}>{m} {m === 1 ? 'minute' : 'minutes'}</option>)}</select></label>
+          {s.sync.mode === 'webdav' && status.certificate && <AskTrust c={status.certificate} />}
           <p className={status.state === 'error' ? 'warn' : 'muted'} role="status">{status.message}{status.at && status.state !== 'busy' ? ` (${when(status.at)})` : ''}</p>
           <div className="row end"><button type="button" className="btn" onClick={async () => { if (await confirm('Forget sync history?', 'Use this after switching to another notes folder. The next sync merges both sides, and nothing is deleted. Notes that differ are kept twice.', 'Forget history')) { await store.forgetSync(); await store.syncNow(); } }}>Forget sync history</button><button type="button" className="btn" onClick={() => void store.syncNow()}>Sync now</button></div>
+          {s.sync.mode === 'webdav' && <TrustedList />}
         </>}
       </section>
 
