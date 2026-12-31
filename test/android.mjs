@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { makeCertificate, startNas } from './https-nas.mjs';
 const dav = createRequire(import.meta.url)('webdav-server').v2;
 const [, , apk, shots] = process.argv; mkdirSync(shots, { recursive: true });
 const PKG = 'app.tansu.notes';
@@ -39,7 +40,7 @@ try {
   const menu = async (name) => { await p.getByRole('button', { name: 'Open menu' }).click(); await p.locator('.sidebar').getByRole('button', { name, exact: true }).click(); };
   await menu('Settings');
   await p.getByLabel('Connect using').selectOption('webdav');
-  await p.getByLabel('Address').fill(`http://10.0.2.2:${port}/Notes`);
+  await p.getByLabel('Address', { exact: true }).fill(`http://10.0.2.2:${port}/Notes`);
   await p.getByLabel('User name').fill('me'); await p.getByLabel('Password', { exact: true }).fill('testpass1');
   await p.getByRole('button', { name: 'Save and sync' }).click();
   const synced = () => p.locator('.settings p[role=status]', { hasText: /Synced|Up to date/ }).first().waitFor();
@@ -55,6 +56,15 @@ try {
   p = await start(); // password must come back from the keystore
   await p.locator('.card', { hasText: 'From the NAS' }).first().waitFor(); await wait(500); await shot('4-home-synced'); step('password survives a restart, nested note arrives');
   await menu('Settings'); await p.getByText(/latest version|is available/).waitFor(); step('update check: ' + await p.locator('section', { has: p.getByRole('heading', { name: 'Updates' }) }).locator('p').allInnerTexts().then((t) => t.join(' | ')));
+  // The same notes folder over https, with a certificate the server made itself.
+  const [one, two] = [makeCertificate(), makeCertificate()]; let secure = await startNas(nas, one);
+  const ask = () => p.getByRole('group', { name: 'Certificate' });
+  await p.getByLabel('Address', { exact: true }).fill(`https://10.0.2.2:${secure.port}/Notes`); await p.getByRole('button', { name: 'Save and sync' }).click();
+  await ask().getByText('Is this your NAS?').waitFor(); assert.equal(await ask().locator('code').innerText(), one.fingerprint); assert.equal(secure.requests, 0); await shot('6-trust'); step('https: asks about an unknown certificate, sends nothing');
+  await ask().getByRole('button', { name: 'Trust this NAS' }).click(); await synced(); assert(secure.requests > 0); step('https: syncs once trusted');
+  p = await start(); await menu('Settings'); await synced(); assert.equal(await ask().count(), 0); step('https: still trusted after a restart');
+  const { port: same } = secure; await secure.stop(); secure = await startNas(nas, two, same);
+  await p.getByRole('button', { name: 'Sync now' }).click(); await ask().getByText('The certificate of your NAS has changed').waitFor(); assert.equal(await ask().locator('code').innerText(), two.fingerprint); assert.equal(secure.requests, 0); await shot('7-changed'); step('https: stops when the certificate changes');
   await p.evaluate(() => window.open('https://example.com/', '_blank', 'noopener')); await wait(4000);
   const top = adb('shell', 'dumpsys', 'activity', 'activities').split('\n').find((l) => /ResumedActivity/.test(l)) ?? ''; console.log('   ', top.trim());
   assert(!top.includes(PKG)); step('links open outside the app');

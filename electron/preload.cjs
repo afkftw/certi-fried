@@ -5,6 +5,11 @@ contextBridge.exposeInMainWorld('tansu', {
   setSecret: (k, v) => ipcRenderer.invoke('secret:set', k, v),
   pickFolder: () => ipcRenderer.invoke('folder:pick'),
   folder: () => ipcRenderer.invoke('folder:get'),
+  trust: {
+    accept: (host, fingerprint) => ipcRenderer.invoke('trust:accept', host, fingerprint),
+    list: () => ipcRenderer.invoke('trust:list'),
+    forget: (host) => ipcRenderer.invoke('trust:forget', host),
+  },
   update: {
     get: () => ipcRenderer.invoke('update:get'),
     check: () => ipcRenderer.invoke('update:check'),

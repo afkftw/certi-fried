@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { currentFolder, FolderRemote, getSecret, http, kind } from '../platform';
+import { CertificateError, currentFolder, FolderRemote, getSecret, http, kind, type Certificate } from '../platform';
 import { db } from './db';
 import { eligible, matches, payload, QUIET_MS, send, type LogLine, type Outgoing, type Pending, type Rule } from './ifttt';
 import { inNotebook, leaf, makeNote, newId, now, SCRATCH_ID, type Note } from './model';
@@ -25,7 +25,7 @@ const DEFAULTS: Settings = {
   widgets: (['recent', 'scratch', 'tasks', 'pinned', 'notebooks', 'tags'] as const).map((id) => ({ id, on: true })),
 };
 export interface Version { at: string; title: string; body: string }
-export interface SyncStatus { state: 'off' | 'idle' | 'busy' | 'error'; message: string; at?: string }
+export interface SyncStatus { state: 'off' | 'idle' | 'busy' | 'error'; message: string; at?: string; certificate?: Certificate }
 
 class Store {
   notes = new Map<string, Note>();
@@ -211,13 +211,13 @@ class Store {
     return (this.running ??= this.doSync().finally(() => { this.running = undefined; }));
   }
   private async doSync() {
-    this.status = { ...this.status, state: 'busy', message: 'Syncing…' };
+    this.status = { ...this.status, state: 'busy', message: 'Syncing…', certificate: undefined };
     this.changed();
     try {
       const r = await sync(this.local, await this.remote(), this.settings.device);
       this.status = { state: 'idle', message: describe(r), at: now() };
     } catch (e) {
-      this.status = { state: 'error', message: (e as Error).message, at: now() };
+      this.status = { state: 'error', message: (e as Error).message, at: now(), ...(e instanceof CertificateError && { certificate: e.certificate }) };
     }
     this.changed();
   }

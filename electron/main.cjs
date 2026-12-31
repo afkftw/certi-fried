@@ -4,6 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { makeFolder, CHANGED } = require('./folder.cjs');
 const { setupUpdates } = require('./updates.cjs');
+const { makeTrust } = require('./trust.cjs');
 
 // The app was first called Tansu. Notes written then live in that folder, so keep using it where it exists.
 const oldData = path.join(app.getPath('appData'), 'Tansu');
@@ -59,15 +60,19 @@ else {
     });
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
 
+    const trust = makeTrust(() => readConfig().certificates ?? {}, (certificates) => writeConfig({ certificates }));
+    handle('trust:accept', (host, fingerprint) => trust.accept(String(host), String(fingerprint)));
+    handle('trust:list', () => trust.list());
+    handle('trust:forget', (host) => trust.forget(String(host)));
     handle('http', async (r) => {
       if (!/^https?:\/\//i.test(r.url)) return { error: 'Only http and https addresses are supported.' };
       try {
-        const a = await net.fetch(r.url, { method: r.method, headers: r.headers, body: r.body, credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(60000) });
+        const a = await trust.fetch(r.url, { method: r.method, headers: r.headers, body: r.body, credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(60000) });
         return { status: a.status, headers: Object.fromEntries(a.headers), body: new Uint8Array(await a.arrayBuffer()) };
       } catch (e) {
         const host = new URL(r.url).host;
         const m = String(e.message);
-        if (/CERT/.test(m)) return { error: `The security certificate of ${host} is not trusted by this computer.` };
+        if (/CERT/.test(m)) return { error: `The security certificate of ${host} is not trusted by this computer.`, certificate: trust.refused(new URL(r.url).hostname) };
         if (e.name === 'TimeoutError') return { error: `${host} took too long to answer.` };
         return { error: `Could not reach ${host} (${m.replace(/^net::/, '')}).` };
       }

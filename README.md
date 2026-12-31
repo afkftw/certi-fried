@@ -18,7 +18,7 @@ After that the app offers new versions itself, in the sidebar and under Settings
 
 Make one empty folder for notes, for example `Notes`, and use that same folder on every device.
 
-- **WebDAV (all devices).** Turn on the WebDAV service on the NAS, then in Certi-Fried open Settings and enter the full address including the folder, such as `https://nas.local:5006/home/Notes`. Prefer `https` with a certificate your devices trust. Self-signed certificates are refused.
+- **WebDAV (all devices).** Turn on the WebDAV service on the NAS, then in Certi-Fried open Settings and enter the full address including the folder, such as `https://nas.local:5006/home/Notes`. Prefer `https`. If the NAS made its own certificate, Certi-Fried shows its fingerprint and asks once whether to trust it. If that certificate later changes, sync stops and asks again.
 - **Mounted share (computers only).** Mount the share as usual, choose "Folder or mounted share" and pick the folder.
 
 Away from home, reach the NAS through its VPN. Notes always work offline and sync later. On Android, syncing happens while the app is open.
