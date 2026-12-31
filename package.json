@@ -1,7 +1,7 @@
 {
   "name": "certi-fried",
   "productName": "Certi-Fried",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Nested Markdown notes, synced through your own NAS",
   "author": "Certi-Fried",
