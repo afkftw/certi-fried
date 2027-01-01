@@ -1,6 +1,7 @@
 // The browser extension in a real browser, saving into the real desktop app.
 // Usage: npm run build && node scripts/clipper.mjs --zip && node test/clipper.mjs firefox|chromium [screenshot folder]
-import { _electron, chromium } from 'playwright';
+import { chromium } from 'playwright';
+import { launch } from './launch.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -58,7 +59,7 @@ async function chrome() {
 let app; let b;
 try {
   const data = path.join(tmp, 'data'); mkdirSync(data); writeFileSync(path.join(data, 'desktop.json'), JSON.stringify({ folder: nas, clipper: { port: which === 'firefox' ? 42600 : 42620 } }));
-  const start = async () => { app = await _electron.launch({ args: ['.'], env: { ...process.env, TANSU_DATA: data, TANSU_HIDDEN: '1' } }); const p = await app.firstWindow(); p.setDefaultTimeout(7000); await p.waitForSelector('.home'); await p.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click(); return p; };
+  const start = async () => { let p; ({ app, page: p } = await launch(data)); p.setDefaultTimeout(7000); await p.waitForSelector('.home'); await p.locator('.sidebar').getByRole('button', { name: 'Settings', exact: true }).click(); return p; };
   const p = await start(); await p.getByLabel('Connect using').selectOption('folder'); await p.getByLabel('Accept clips from my browser').check();
   const code = await p.locator('section', { hasText: 'Connection code' }).locator('code').innerText();
   b = await (which === 'firefox' ? firefox() : chrome()); await b.open(); step(`starts (${b.version})`);

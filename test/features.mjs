@@ -1,6 +1,6 @@
 // Calendar, daily notes, version history and the web clipper's receiving end in the real desktop app.
 // Usage: npm run build && node test/features.mjs [screenshot folder]
-import { _electron } from 'playwright';
+import { launch as open } from './launch.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -10,8 +10,7 @@ const shots = process.argv[2]; const tmp = mkdtempSync(path.join(tmpdir(), 'feat
 const step = (s) => console.log('ok  ' + s); const running = [];
 const launch = async (name) => {
   const data = path.join(tmp, name); mkdirSync(data); writeFileSync(path.join(data, 'desktop.json'), JSON.stringify({ folder: nas, clipper: { port: 42500 } }));
-  const app = await _electron.launch({ ...(process.env.TANSU_APP ? { executablePath: process.env.TANSU_APP, args: [] } : { args: ['.'] }), env: { ...process.env, TANSU_DATA: data, TANSU_HIDDEN: '1' } }); running.push(app);
-  const p = await app.firstWindow(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => { console.log('PAGE ERROR', e.message); process.exitCode = 1; });
+  const { app, page: p } = await open(data); running.push(app); p.setDefaultTimeout(6000);
   await p.setViewportSize({ width: 1280, height: 860 }); await p.waitForSelector('.home'); await nav(p, 'Settings'); await p.getByLabel('Connect using').selectOption('folder'); return p;
 };
 /** Waits for the empty note, or what is typed next could still land in the one that was open. */
@@ -58,5 +57,5 @@ try {
   await nav(a, 'Settings'); await a.getByLabel('Accept clips from my browser').uncheck(); await a.waitForTimeout(200); await assert.rejects(call('/info')); step('switched off means off');
   await a.setViewportSize({ width: 390, height: 800 }); await a.getByRole('button', { name: 'Open menu' }).click(); await nav(a, 'Calendar'); await a.waitForTimeout(300); await shot(a, 'f4-calendar-phone');
   assert.ok(existsSync(nas));
-} catch (e) { console.error('FAILED', e); process.exitCode = 1; for (const [i, x] of running.entries()) await shot(await x.firstWindow(), 'f-fail-' + i); }
+} catch (e) { console.error('FAILED', e); process.exitCode = 1; for (const [i, x] of running.entries()) await shot(await x.firstWindow(), 'f-fail-' + i)?.catch(() => {}); }
 for (const x of running) await x.close(); site.close(); rmSync(tmp, { recursive: true, force: true }); process.exit();
