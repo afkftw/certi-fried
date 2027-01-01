@@ -7,3 +7,4 @@ android/app/build
 android/build
 android/local.properties
 release-win
+clipper-dist/

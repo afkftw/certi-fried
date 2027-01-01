@@ -1,6 +1,8 @@
 package app.tansu.notes;
 
 import android.content.Context;
+import android.net.Uri;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -92,6 +94,107 @@ public class TansuNative extends Plugin {
         } catch (IllegalArgumentException e) {
             call.reject("That address is not valid: " + e.getMessage());
         }
+    }
+
+    // --- shared by other apps ----------------------------------------------
+
+    private static final int MAX_FILES = 30;
+    private static final int MAX_BYTES = 25 * 1024 * 1024;
+    private Intent share;
+    private java.util.List<Uri> shared = new java.util.ArrayList<>();
+
+    static boolean isShare(Intent i) {
+        return i != null && (Intent.ACTION_SEND.equals(i.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(i.getAction()));
+    }
+
+    @Override
+    public void load() {
+        if (isShare(getActivity().getIntent())) share = getActivity().getIntent();
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        if (!isShare(intent)) return;
+        synchronized (this) { share = intent; }
+        notifyListeners("shared", new JSObject());
+    }
+
+    /** Only what the other app offers; never a path, and never something of our own. */
+    private boolean offered(Uri u) {
+        return u != null && "content".equals(u.getScheme()) && u.getAuthority() != null && !u.getAuthority().contains(getContext().getPackageName());
+    }
+
+    @PluginMethod
+    public void takeShared(PluginCall call) {
+        JSObject out = new JSObject();
+        Intent i;
+        synchronized (this) { i = share; share = null; }
+        if (i == null) { call.resolve(out); return; }
+        java.util.List<Uri> uris = new java.util.ArrayList<>();
+        JSArray files = new JSArray();
+        JSObject s = new JSObject();
+        try {
+            if (Intent.ACTION_SEND_MULTIPLE.equals(i.getAction())) {
+                java.util.ArrayList<Uri> many = i.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (many != null) for (Uri u : many) if (offered(u) && uris.size() < MAX_FILES) uris.add(u);
+            } else {
+                Uri u = i.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (offered(u)) uris.add(u);
+            }
+            for (Uri u : uris) {
+                String type = getContext().getContentResolver().getType(u);
+                JSObject f = new JSObject();
+                f.put("name", nameOf(u, type));
+                f.put("type", type == null ? "" : type);
+                files.put(f);
+            }
+            CharSequence title = i.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
+            if (title == null) title = i.getCharSequenceExtra(Intent.EXTRA_TITLE);
+            CharSequence text = i.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            s.put("title", title == null ? "" : title.toString());
+            s.put("text", text == null ? "" : text.toString());
+        } catch (RuntimeException e) { // whatever another app put in there must not stop this one
+            call.resolve(out);
+            return;
+        }
+        shared = uris;
+        s.put("files", files);
+        out.put("shared", s);
+        call.resolve(out);
+    }
+
+    private String nameOf(Uri u, String type) {
+        String name = null;
+        try (android.database.Cursor c = getContext().getContentResolver().query(u, new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (RuntimeException ignored) { /* the type is enough */ }
+        if (name == null || name.isEmpty()) name = "file";
+        String ext = type == null ? null : android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
+        return name.matches(".*\\.\\w{1,8}") || ext == null ? name : name + "." + ext;
+    }
+
+    @PluginMethod
+    public void readShared(PluginCall call) {
+        int index = call.getInt("index", -1);
+        java.util.List<Uri> uris = shared;
+        if (index < 0 || index >= uris.size()) { call.reject("No such file"); return; }
+        new Thread(() -> {
+            try (java.io.InputStream in = getContext().getContentResolver().openInputStream(uris.get(index))) {
+                if (in == null) throw new java.io.IOException("empty");
+                java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+                byte[] b = new byte[65536];
+                for (int n; (n = in.read(b)) > 0; ) {
+                    data.write(b, 0, n);
+                    if (data.size() > MAX_BYTES) throw new java.io.IOException("too large");
+                }
+                JSObject out = new JSObject();
+                out.put("data", Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP));
+                call.resolve(out);
+            } catch (Exception e) {
+                call.reject("Could not read the shared file");
+            }
+        }).start();
     }
 
     // --- certificates --------------------------------------------------------

@@ -29,12 +29,32 @@ Away from home, reach the NAS through its VPN. Notes always work offline and syn
 Notes/
   Work/Projects/Plan.md    a notebook is a folder, a note is a Markdown file
   _attachments/            pictures and files
+    _history/              earlier versions of notes, at most 50 for each
   _trash/                  trashed notes
   _inbox/                  drop .md or .txt here to import them into "Inbox"
   _tansu.json              marks the folder; do not delete it
 ```
 
 You can edit the files with any other Markdown app. If two devices change the same note, both versions are kept. If the folder is suddenly empty, for example because a share is not mounted, sync stops and changes nothing. Sync is not a backup: keep NAS snapshots on. Attachments no longer used by any note are left in place.
+
+## Calendar and daily notes
+
+**Calendar** shows which days have a daily note and what you created each day. "Today's note" on Home, or Ctrl+D, opens the note for today. Daily notes are files such as `Daily/2026-12-31.md`. A note called "Daily note" in the "Templates" notebook is the starting point for each new one.
+
+## Version history
+
+Note menu, Version history. A version is kept at most every ten minutes while you edit, and before a lot of text is removed. Versions sync through the NAS, so another device can bring back what was lost on this one. Deleting a note forever also deletes its versions.
+
+## Save from other apps
+
+**Android:** choose Certi-Fried in any app's Share menu. Text, links, pictures and other files up to 25 MB each become a new note.
+
+**Web clipper (computers):** in Settings, turn on "Accept clips from my browser" and copy the connection code. Get `certi-fried-clipper-<version>.zip` from Releases and add it to the browser:
+
+- **Chrome, Edge, Brave:** unzip it to a folder you keep, open the extensions page, turn on Developer mode, choose "Load unpacked" and pick the folder.
+- **Firefox:** open `about:debugging`, This Firefox, "Load Temporary Add-on" and pick the zip. Firefox forgets it when it closes, because it only keeps add-ons signed by Mozilla.
+
+Then click its button and paste the code once. The app must be open. It listens on this computer only, refuses websites, and needs the code for everything.
 
 ## IFTTT
 
@@ -58,6 +78,7 @@ A rule fires when a note is created, edited or gets a tag. It sends a new item e
 npm ci
 npm test              # sync, IFTTT, search
 npm run test:app      # drives the real desktop app
+npm run clipper       # builds the browser extension into clipper-dist
 npm run dist:linux
 npm run dist:win
 npm run dist:android  # needs JDK 21 and the Android SDK

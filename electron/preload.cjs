@@ -10,6 +10,16 @@ contextBridge.exposeInMainWorld('tansu', {
     list: () => ipcRenderer.invoke('trust:list'),
     forget: (host) => ipcRenderer.invoke('trust:forget', host),
   },
+  clipper: {
+    get: () => ipcRenderer.invoke('clipper:get'),
+    set: (on) => ipcRenderer.invoke('clipper:set', on),
+    renew: () => ipcRenderer.invoke('clipper:renew'),
+  },
+  /** The desktop shell puts a question to the app, such as "save this clip". */
+  onAsk: (f) => { ipcRenderer.on('ask', async (_e, { id, type, data }) => {
+    let r; try { r = { ok: await f(type, data) }; } catch (e) { r = { error: String(e?.message ?? e) }; }
+    void ipcRenderer.invoke('answer', id, r);
+  }); },
   update: {
     get: () => ipcRenderer.invoke('update:get'),
     check: () => ipcRenderer.invoke('update:check'),

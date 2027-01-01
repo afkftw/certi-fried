@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownUp, CheckSquare, ChevronRight, Cloud, CloudAlert, CloudOff, FileText, Folder, FolderPlus, Hash, Home as HomeIcon, LayoutTemplate, Menu as MenuIcon, Pin, Plus, RefreshCw, Search, Settings as Gear, Star, Trash2, X } from 'lucide-react';
+import { ArrowDownUp, CalendarDays, CheckSquare, ChevronRight, Cloud, CloudAlert, CloudOff, FileText, Folder, FolderPlus, Hash, Home as HomeIcon, LayoutTemplate, Menu as MenuIcon, Pin, Plus, RefreshCw, Search, Settings as Gear, Star, Trash2, X } from 'lucide-react';
 import { store, useStore, type Settings as Prefs } from '../core/store';
 import { search } from '../core/search';
 import { buildTree, inNotebook, leaf, parentOf, plainText, SCRATCH_ID, tasksOf, TEMPLATES, withAncestors, type Note, type TreeNode } from '../core/model';
@@ -7,10 +7,12 @@ import { ask, Asker, confirm, Dialog, Menu, toast, when } from './bits';
 import { MoveDialog, NoteView } from './NoteView';
 import { Home } from './Home';
 import { Tasks } from './Tasks';
+import { Calendar } from './Calendar';
 import { Settings } from './Settings';
 import { UpdateNotice } from './Update';
+import { onClipper, onShared } from '../platform';
 
-export interface Place { view: 'home' | 'notes' | 'tasks' | 'trash' | 'settings'; notebook?: string; tag?: string; q?: string; note?: string }
+export interface Place { view: 'home' | 'notes' | 'tasks' | 'calendar' | 'trash' | 'settings'; notebook?: string; tag?: string; q?: string; note?: string; day?: string }
 export type Go = (p: Partial<Place>) => void;
 
 export const visible = (n: Note) => !n.trashed && n.id !== SCRATCH_ID;
@@ -26,7 +28,7 @@ export function App() {
   const go: Go = (p) => {
     const cur = placeRef.current;
     // Opening a note keeps the list it came from; choosing a view starts fresh.
-    const next: Place = p.view ? { view: p.view, notebook: p.notebook, tag: p.tag, q: p.q, note: p.note } : { ...cur, view: cur.view === 'trash' ? 'trash' : 'notes', ...p };
+    const next: Place = p.view ? { view: p.view, notebook: p.notebook, tag: p.tag, q: p.q, note: p.note, day: p.day } : { ...cur, day: undefined, view: cur.view === 'trash' ? 'trash' : 'notes', ...p };
     if (JSON.stringify(next) !== JSON.stringify(cur)) history.pushState(next, '');
     setPlace(next); setDrawer(false);
   };
@@ -45,8 +47,15 @@ export function App() {
       const k = e.key.toLowerCase();
       if (k === 'n' && !e.shiftKey) { e.preventDefault(); void create(); }
       if (k === 'k' || (k === 'f' && e.shiftKey)) { e.preventDefault(); setDrawer(innerWidth < 800); setTimeout(() => document.querySelector<HTMLInputElement>('.search input')?.focus()); }
+      if (k === 'd' && !e.shiftKey) { e.preventDefault(); void store.today().then((note) => go({ view: 'notes', note })); }
       if (k === 's') { e.preventDefault(); (document.activeElement as HTMLElement)?.blur(); void store.syncNow(); }
     };
+    onClipper({ notebooks: () => store.notebooks, clip: async (c) => { await store.saveClip(c); toast(`Saved “${c.title}” from your browser.`); } });
+    onShared(async (s, read) => {
+      const { note, lost } = await store.saveShared(s, read);
+      if (note) go({ view: 'notes', note: note.id });
+      if (lost.length) toast(`Could not read ${lost.join(', ')}.`); else if (note) toast('Saved as a new note.');
+    });
     addEventListener('popstate', pop); addEventListener('keydown', key);
     // Android's back button walks the same history, and leaves the app from Home.
     let off: (() => void) | undefined;
@@ -66,6 +75,7 @@ export function App() {
         <div className="mobile-bar"><button type="button" className="icon-btn" aria-label="Open menu" onClick={() => setDrawer(true)}><MenuIcon size={21} /></button><b>Certi-Fried</b><span className="grow" /><SyncButton go={go} small /></div>
         {place.view === 'home' && <Home go={go} create={create} />}
         {place.view === 'tasks' && <Tasks go={go} />}
+        {place.view === 'calendar' && <Calendar day={place.day} go={go} />}
         {place.view === 'settings' && <Settings />}
         {listing && <div className="split">
           <NoteList place={place} go={go} create={create} />
@@ -140,6 +150,7 @@ function Sidebar({ place, go, create, fromTemplate }: { place: Place; go: Go; cr
         {item('Home', HomeIcon, { view: 'home' })}
         {item('All notes', FileText, { view: 'notes' })}
         {item('Tasks', CheckSquare, { view: 'tasks' })}
+        {item('Calendar', CalendarDays, { view: 'calendar' })}
         {!!shortcuts.length && <><h3><Star size={13} />Shortcuts</h3>
           {shortcuts.map(({ s, label, Icon, to }) => <button type="button" key={s} className="nav" onClick={() => go(to)}><Icon size={16} /><span>{label}</span></button>)}</>}
         <h3><Folder size={13} />Notebooks<span className="grow" /><button type="button" className="icon-btn" aria-label="New notebook" title="New notebook" onClick={() => void newNotebook()}><FolderPlus size={16} /></button></h3>
