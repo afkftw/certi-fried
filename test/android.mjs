@@ -26,6 +26,10 @@ try {
   // A crash of our app still fails the test, because the page goes away.
   adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1');
   adb('install', '-r', apk);
+  // A phone that has just started may still be joining Wi-Fi, and cannot reach this computer until it has.
+  const online = () => { try { return /Wifi is connected/i.test(adb('shell', 'cmd wifi status')) && /reached/.test(adb('shell', `echo | nc -w 2 10.0.2.2 ${port} >/dev/null 2>&1 && echo reached || true`)); } catch { return false; } };
+  const since = Date.now(); while (!online()) { if (Date.now() - since > 90000) throw new Error('The phone never reached this computer over Wi-Fi: ' + adb('shell', 'cmd wifi status').slice(0, 300)); await wait(1000); }
+  console.log(`    phone online after ${Math.round((Date.now() - since) / 1000)} s`);
   [device] = await _android.devices(); device.setDefaultTimeout(60000);
   const shot = (n) => device.screenshot({ path: path.join(shots, n + '.png') });
   const attach = async () => {
