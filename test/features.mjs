@@ -1,6 +1,6 @@
 // Calendar, daily notes, version history and the web clipper's receiving end in the real desktop app.
 // Usage: npm run build && node test/features.mjs [screenshot folder]
-import { launch as open } from './launch.mjs';
+import { launch as open, syncNow as sync } from './launch.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -8,15 +8,15 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 const shots = process.argv[2]; const tmp = mkdtempSync(path.join(tmpdir(), 'features-')); const nas = path.join(tmp, 'nas'); mkdirSync(nas);
 const step = (s) => console.log('ok  ' + s); const running = [];
+const PORT = Number(process.env.CLIPPER_PORT || 42500);
 const launch = async (name) => {
-  const data = path.join(tmp, name); mkdirSync(data); writeFileSync(path.join(data, 'desktop.json'), JSON.stringify({ folder: nas, clipper: { port: 42500 } }));
+  const data = path.join(tmp, name); mkdirSync(data); writeFileSync(path.join(data, 'desktop.json'), JSON.stringify({ folder: nas, clipper: { port: PORT } }));
   const { app, page: p } = await open(data); running.push(app); p.setDefaultTimeout(6000);
   await p.setViewportSize({ width: 1280, height: 860 }); await p.waitForSelector('.home'); await nav(p, 'Settings'); await p.getByLabel('Connect using').selectOption('folder'); return p;
 };
 /** Waits for the empty note, or what is typed next could still land in the one that was open. */
 const newNote = async (p) => { await p.keyboard.press('Control+n'); await p.waitForFunction(() => document.querySelector('.note .title')?.value === '' && !document.querySelector('.note .prose')?.textContent); };
 const nav = (p, name) => p.locator('.sidebar').getByRole('button', { name, exact: true }).click();
-const sync = async (p) => { await p.keyboard.press('Control+s'); await p.waitForTimeout(500); await p.locator('.sidebar .sync.idle').waitFor(); };
 const shot = (p, n) => (shots ? p.screenshot({ path: path.join(shots, n + '.png') }) : undefined);
 const d = new Date(); const two = (n) => String(n).padStart(2, '0'); const today = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');

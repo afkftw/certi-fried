@@ -1,5 +1,6 @@
 // Drives the real desktop app against a real WebDAV server. Run: npm run build && node test/e2e.mjs [screenshot folder]
 import { _electron } from 'playwright';
+import { syncNow } from './launch.mjs';
 import { createRequire } from 'node:module';
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,7 +39,6 @@ const connect = async (page) => {
   await page.getByRole('button', { name: 'Save and sync' }).click();
   await page.locator('.settings p[role=status]', { hasText: /Synced|Up to date/ }).waitFor({ timeout: 10000 });
 };
-const syncNow = async (page) => { await page.keyboard.press('Control+s'); await page.waitForTimeout(700); await page.locator('.sidebar .sync.idle').waitFor(); };
 const step = (s) => console.log('ok  ' + s);
 const running = [];
 try {

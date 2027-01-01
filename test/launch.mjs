@@ -17,3 +17,12 @@ export async function launch(data) {
     if (i === 4) throw new Error('The invisible window never drew anything');
   }
 }
+
+/** Starts a sync that includes everything done so far, and waits for its end. */
+export async function syncNow(p) {
+  // Shortcuts are ignored while a dialog is open, and a sync already on its way may have missed the last change.
+  await p.waitForFunction(() => !document.querySelector('dialog[open]') && document.querySelector('.sidebar .sync:not(.busy)'));
+  await p.evaluate(() => { const el = document.querySelector('.sidebar .sync'); window.__busy = false; window.__watch?.disconnect(); window.__watch = new MutationObserver(() => { if (el.classList.contains('busy')) window.__busy = true; }); window.__watch.observe(el, { attributes: true }); });
+  await p.keyboard.press('Control+s');
+  await p.waitForFunction(() => window.__busy); await p.locator('.sidebar .sync.idle').waitFor();
+}
