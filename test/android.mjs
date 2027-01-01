@@ -1,7 +1,8 @@
 // Drives the debug build on a connected phone or emulator, syncing with a WebDAV server on this computer.
 // Usage: node test/android.mjs <debug.apk> <screenshot folder>
 import { _android } from 'playwright';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,9 @@ import { makeCertificate, startNas } from './https-nas.mjs';
 const dav = createRequire(import.meta.url)('webdav-server').v2;
 const [, , apk, shots] = process.argv; mkdirSync(shots, { recursive: true });
 const PKG = 'app.tansu.notes';
-const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8' });
+const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8', timeout: 120000 });
+// Leaves this program free to answer as the NAS in the meantime, which the plain version does not.
+const adbLater = async (...a) => (await promisify(execFile)('adb', a, { encoding: 'utf8', timeout: 10000 })).stdout;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const nas = mkdtempSync(path.join(tmpdir(), 'phone-nas-'));
 const users = new dav.SimpleUserManager(); const user = users.addUser('me', 'testpass1', false);
@@ -27,8 +30,8 @@ try {
   adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1');
   adb('install', '-r', apk);
   // A phone that has just started may still be joining Wi-Fi, and cannot reach this computer until it has.
-  const online = () => { try { return /Wifi is connected/i.test(adb('shell', 'cmd wifi status')) && /reached/.test(adb('shell', `echo | nc -w 2 10.0.2.2 ${port} >/dev/null 2>&1 && echo reached || true`)); } catch { return false; } };
-  const since = Date.now(); while (!online()) { if (Date.now() - since > 90000) throw new Error('The phone never reached this computer over Wi-Fi: ' + adb('shell', 'cmd wifi status').slice(0, 300)); await wait(1000); }
+  const online = async () => { try { return /Wifi is connected/i.test(await adbLater('shell', 'cmd wifi status')) && /^HTTP/.test(await adbLater('shell', `printf 'GET / HTTP/1.0\\r\\n\\r\\n' | timeout 5 nc 10.0.2.2 ${port}`)); } catch { return false; } };
+  const since = Date.now(); while (!(await online())) { if (Date.now() - since > 90000) throw new Error('The phone never reached this computer over Wi-Fi: ' + adb('shell', 'cmd wifi status').slice(0, 300)); await wait(1000); }
   console.log(`    phone online after ${Math.round((Date.now() - since) / 1000)} s`);
   [device] = await _android.devices(); device.setDefaultTimeout(60000);
   const shot = (n) => device.screenshot({ path: path.join(shots, n + '.png') });
