@@ -62,7 +62,13 @@ try {
   mkdirSync(path.join(nas, 'Notes/Work/Deep'), { recursive: true }); writeFileSync(path.join(nas, 'Notes/Work/Deep/From the NAS.md'), 'hello phone');
   p = await start(); // password must come back from the keystore
   await p.locator('.card', { hasText: 'From the NAS' }).first().waitFor(); await wait(500); await shot('4-home-synced'); step('password survives a restart, nested note arrives');
-  await menu('Settings'); await p.getByText(/latest version|is available/).waitFor(); step('update check: ' + await p.locator('section', { has: p.getByRole('heading', { name: 'Updates' }) }).locator('p').allInnerTexts().then((t) => t.join(' | ')));
+  await menu('Settings');
+  const updates = p.locator('section', { has: p.getByRole('heading', { name: 'Updates' }) }); const good = updates.getByText(/latest version|is available/);
+  for (let i = 0; i < 4 && !(await good.waitFor({ timeout: 10000 }).then(() => true, () => false)); i++) { console.log('    updates:', await updates.locator('p').last().innerText()); await updates.getByRole('button', { name: 'Check for updates' }).click({ timeout: 2000 }).catch(() => {}); }
+  // GitHub limits how often one address may ask, and its own test machines share addresses. Only that excuses a missing answer.
+  const github = await fetch('https://api.github.com/repos/afkftw/certi-fried/releases/latest'); const limited = [403, 429].includes(github.status); console.log('    GitHub answers this machine with', github.status);
+  if (await good.count()) await good.waitFor(); else { assert(limited, 'the update check failed although GitHub answers'); await updates.getByText('Could not check for updates.').waitFor(); console.log('    SKIPPED: GitHub is limiting this machine, so the app could only say that it could not check'); }
+  step('update check: ' + await p.locator('section', { has: p.getByRole('heading', { name: 'Updates' }) }).locator('p').allInnerTexts().then((t) => t.join(' | ')));
   // The same notes folder over https, with a certificate the server made itself.
   const [one, two] = [makeCertificate(), makeCertificate()]; let secure = await startNas(nas, one);
   const ask = () => p.getByRole('group', { name: 'Certificate' });

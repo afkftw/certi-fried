@@ -32,7 +32,7 @@ export type { Version } from './history';
 export interface VersionItem { at: string; hash: string; here: boolean }
 export interface SyncStatus { state: 'off' | 'idle' | 'busy' | 'error'; message: string; at?: string; certificate?: Certificate }
 
-class Store {
+export class Store {
   notes = new Map<string, Note>();
   notebooks: string[] = [];
   settings: Settings = DEFAULTS;
@@ -85,10 +85,9 @@ class Store {
   async edit(id: string, patch: Partial<Note>) {
     const old = this.notes.get(id);
     if (!old || Object.entries(patch).every(([k, v]) => JSON.stringify(old[k as keyof Note]) === JSON.stringify(v))) return;
-    if (patch.body !== undefined && patch.body !== old.body) await this.keepVersion(old, patch.body);
-    const current = this.notes.get(id);
-    if (!current) return;
-    await this.write({ ...current, ...patch, updated: now() });
+    // The change is in place before anything waits, so an edit right behind it builds on it.
+    const kept = patch.body !== undefined && patch.body !== old.body ? this.keepVersion(old, patch.body) : undefined;
+    await Promise.all([this.write({ ...old, ...patch, updated: now() }), kept]);
     if (patch.notebook) await this.addNotebook(patch.notebook);
     this.touched(id, false);
   }
@@ -100,9 +99,16 @@ class Store {
   trash(id: string) { return this.edit(id, { trashed: true, pinned: false }); }
   restore(id: string) { return this.edit(id, { trashed: false }); }
   async purge(ids: string[]) {
-    for (const id of ids) { this.notes.delete(id); delete this.pending[id]; await db.del('notes', id); await db.del('versions', id); this.refs?.delete(id); }
+    for (const id of ids) { this.notes.delete(id); delete this.pending[id]; }
     this.changed();
+    for (const id of ids) await this.forget(id);
     this.syncSoon();
+  }
+  private async forget(id: string) {
+    await this.keeping; // a version still being written would otherwise outlive its note
+    this.refs?.delete(id);
+    await db.del('notes', id);
+    await db.del('versions', id);
   }
   private touched(id: string, created: boolean) {
     this.pending[id] = { at: Date.now(), created: created || !!this.pending[id]?.created };
@@ -111,16 +117,26 @@ class Store {
   }
 
   // --- history -----------------------------------------------------------
-  private async keepVersion(n: Note, next: string, always = false) {
+  private keeping: Promise<unknown> = Promise.resolve();
+  /** One after the other, because each adds to the same list. */
+  private keepVersion(n: Note, next: string, always = false) {
+    const run = this.keeping.then(() => this.addVersion(n, next, always));
+    this.keeping = run.catch(() => {});
+    return run;
+  }
+  private async addVersion(n: Note, next: string, always: boolean) {
     const list = (await db.get<Version[]>('versions', n.id)) ?? [];
     const last = list.at(-1);
     if (!worthKeeping(n, next, always && last ? { ...last, at: new Date(0).toISOString() } : last)) return;
-    const v = { at: now(), title: n.title, body: n.body, hash: await versionHash(n) };
+    // Never the same moment twice: it is what tells versions apart.
+    const at = new Date(Math.max(Date.now(), last ? +new Date(last.at) + 1 : 0)).toISOString();
+    const v = { at, title: n.title, body: n.body, hash: await versionHash(n) };
     const kept = [...list, v].slice(-KEEP);
     await db.put('versions', n.id, kept);
     this.refs?.set(n.id, await refsOf(n.id, kept));
   }
   private async allRefs() {
+    await this.keeping;
     if (!this.refs) {
       const refs = new Map<string, VersionRef[]>();
       for (const id of await db.keys('versions')) refs.set(id, await refsOf(id, (await db.get<Version[]>('versions', id)) ?? []));
@@ -146,8 +162,8 @@ class Store {
   async restoreVersion(id: string, v: Version) {
     const n = this.notes.get(id);
     if (!n) return;
-    await this.keepVersion(n, v.body, true);
-    await this.edit(id, { title: v.title, body: v.body });
+    const kept = this.keepVersion(n, v.body, true);
+    await Promise.all([this.edit(id, { title: v.title, body: v.body }), kept]);
   }
 
   // --- daily notes -------------------------------------------------------
@@ -271,8 +287,8 @@ class Store {
   private local: Local = {
     notes: () => [...this.notes.values()],
     get: (id) => this.notes.get(id),
-    put: async (n) => { const old = this.notes.get(n.id); if (old && old.body !== n.body) await this.keepVersion(old, n.body); await this.write(n); },
-    drop: async (id) => { this.notes.delete(id); this.refs?.delete(id); this.changed(); await db.del('notes', id); await db.del('versions', id); },
+    put: async (n) => { const old = this.notes.get(n.id); await Promise.all([this.write(n), old && old.body !== n.body ? this.keepVersion(old, n.body) : undefined]); },
+    drop: async (id) => { this.notes.delete(id); this.changed(); await this.forget(id); },
     notebooks: () => this.notebooks,
     setNotebooks: (l) => this.saveNotebooks(l),
     attachments: () => db.keys('attachments'),
