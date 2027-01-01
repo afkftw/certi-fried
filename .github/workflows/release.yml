@@ -91,7 +91,8 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          # Some of GitHub's machines answer api.github.com with an address that only works on the machine itself.
+          emulator-options: -dns-server 8.8.8.8,1.1.1.1 -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           disable-animations: true
           script: |
             node test/android.mjs files/app-debug.apk shots
