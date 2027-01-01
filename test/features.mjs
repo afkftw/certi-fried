@@ -1,6 +1,6 @@
 // Calendar, daily notes, version history and the web clipper's receiving end in the real desktop app.
 // Usage: npm run build && node test/features.mjs [screenshot folder]
-import { _electron } from 'playwright';
+import { launch as open, syncNow as sync } from './launch.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -8,14 +8,15 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 const shots = process.argv[2]; const tmp = mkdtempSync(path.join(tmpdir(), 'features-')); const nas = path.join(tmp, 'nas'); mkdirSync(nas);
 const step = (s) => console.log('ok  ' + s); const running = [];
+const PORT = Number(process.env.CLIPPER_PORT || 42500);
 const launch = async (name) => {
-  const data = path.join(tmp, name); mkdirSync(data); writeFileSync(path.join(data, 'desktop.json'), JSON.stringify({ folder: nas, clipper: { port: 42500 } }));
-  const app = await _electron.launch({ ...(process.env.TANSU_APP ? { executablePath: process.env.TANSU_APP, args: [] } : { args: ['.'] }), env: { ...process.env, TANSU_DATA: data, TANSU_HIDDEN: '1' } }); running.push(app);
-  const p = await app.firstWindow(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => { console.log('PAGE ERROR', e.message); process.exitCode = 1; });
+  const data = path.join(tmp, name); mkdirSync(data); writeFileSync(path.join(data, 'desktop.json'), JSON.stringify({ folder: nas, clipper: { port: PORT } }));
+  const { app, page: p } = await open(data); running.push(app); p.setDefaultTimeout(6000);
   await p.setViewportSize({ width: 1280, height: 860 }); await p.waitForSelector('.home'); await nav(p, 'Settings'); await p.getByLabel('Connect using').selectOption('folder'); return p;
 };
+/** Waits for the empty note, or what is typed next could still land in the one that was open. */
+const newNote = async (p) => { await p.keyboard.press('Control+n'); await p.waitForFunction(() => document.querySelector('.note .title')?.value === '' && !document.querySelector('.note .prose')?.textContent); };
 const nav = (p, name) => p.locator('.sidebar').getByRole('button', { name, exact: true }).click();
-const sync = async (p) => { await p.keyboard.press('Control+s'); await p.waitForTimeout(500); await p.locator('.sidebar .sync.idle').waitFor(); };
 const shot = (p, n) => (shots ? p.screenshot({ path: path.join(shots, n + '.png') }) : undefined);
 const d = new Date(); const two = (n) => String(n).padStart(2, '0'); const today = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -25,7 +26,7 @@ try {
   await nav(a, 'Home'); await a.getByRole('button', { name: 'Today’s note' }).click();
   assert.equal(await a.getByLabel('Title').inputValue(), today); await a.locator('.prose').click(); await a.keyboard.type('Morning run'); await a.waitForTimeout(600); await sync(a);
   assert.match(readFileSync(path.join(nas, 'Daily', today + '.md'), 'utf8'), /id: daily-.*[\s\S]*Morning run/); step('today’s note is a dated file in Daily');
-  await a.keyboard.press('Control+n'); await a.getByLabel('Title').fill('Other note'); await a.waitForTimeout(300);
+  await newNote(a); await a.getByLabel('Title').fill('Other note'); await a.waitForTimeout(300);
   await nav(a, 'Calendar'); const day = (p, x) => p.locator(`[data-day="${x}"]`);
   assert.match(await day(a, today).getAttribute('aria-label'), /daily note, 1 note/); await a.locator('.card', { hasText: 'Morning run' }).waitFor(); await a.locator('.card', { hasText: 'Other note' }).waitFor(); await shot(a, 'f1-calendar');
   await a.getByRole('button', { name: 'Next month' }).click(); await a.locator('.days [aria-pressed=true]').focus(); await a.keyboard.press('ArrowLeft'); const other = await a.locator('.days [aria-pressed=true]').getAttribute('data-day');
@@ -33,7 +34,7 @@ try {
   await nav(a, 'Calendar'); await a.keyboard.press('Control+d'); assert.equal(await a.getByLabel('Title').inputValue(), today); await a.locator('.prose', { hasText: 'Morning run' }).waitFor(); step('calendar: counts, keyboard, other days, no duplicates');
   // history
   const long = Array.from({ length: 12 }, (_, i) => `Line ${i} of something worth keeping`).join('\n');
-  await a.keyboard.press('Control+n'); await a.getByLabel('Title').fill('Precious'); await a.getByRole('button', { name: 'Note actions' }).click(); await a.getByRole('menuitem', { name: 'Edit as Markdown' }).click();
+  await newNote(a); await a.getByLabel('Title').fill('Precious'); await a.getByRole('button', { name: 'Note actions' }).click(); await a.getByRole('menuitem', { name: 'Edit as Markdown' }).click();
   const md = a.getByLabel('Markdown', { exact: true }); await md.fill('first'); await md.fill(long); await md.fill('oops'); await a.waitForTimeout(400); await sync(a);
   assert.equal(readdirSync(path.join(nas, '_attachments/_history')).length >= 2, true);
   const b = await launch('b'); await sync(b); await nav(b, 'All notes'); await b.locator('.card', { hasText: 'Precious' }).click(); await b.locator('.prose', { hasText: 'oops' }).waitFor();
@@ -56,5 +57,5 @@ try {
   await nav(a, 'Settings'); await a.getByLabel('Accept clips from my browser').uncheck(); await a.waitForTimeout(200); await assert.rejects(call('/info')); step('switched off means off');
   await a.setViewportSize({ width: 390, height: 800 }); await a.getByRole('button', { name: 'Open menu' }).click(); await nav(a, 'Calendar'); await a.waitForTimeout(300); await shot(a, 'f4-calendar-phone');
   assert.ok(existsSync(nas));
-} catch (e) { console.error('FAILED', e); process.exitCode = 1; for (const [i, x] of running.entries()) await shot(await x.firstWindow(), 'f-fail-' + i); }
+} catch (e) { console.error('FAILED', e); process.exitCode = 1; for (const [i, x] of running.entries()) await shot(await x.firstWindow(), 'f-fail-' + i)?.catch(() => {}); }
 for (const x of running) await x.close(); site.close(); rmSync(tmp, { recursive: true, force: true }); process.exit();

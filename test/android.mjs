@@ -24,17 +24,30 @@ await new Promise((ok) => server.setFileSystem('/', new dav.PhysicalFileSystem(n
 const port = (await new Promise((ok) => server.start(ok))).address().port;
 const step = (s) => console.log('ok  ' + s);
 let device;
+const stuck = (windows) => [...new Set([...windows.matchAll(/Application (?:Not Responding|Error): ([\w.]+)/g)].map((m) => m[1]))];
+/** Closes messages about other apps that stopped. One about this app is a failure. */
+const clearScreen = async () => {
+  for (let i = 0; i < 8; i++) {
+    const apps = stuck(adb('shell', 'dumpsys', 'window', 'windows')); if (!apps.length) return;
+    assert(!apps.includes(PKG), 'Android says that Certi-Fried stopped responding'); console.log('    closing a message about', apps.join(', '));
+    for (const a of apps) adb('shell', 'am', 'force-stop', a);
+    adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.CLOSE_SYSTEM_DIALOGS'); await wait(700);
+  }
+  throw new Error('A message from Android could not be closed');
+};
+const press = async (key) => { await clearScreen(); adb('shell', 'input', 'keyevent', key); };
 try {
   // The emulator's own home screen sometimes hangs, and Android's message about it swallows the next key press.
-  // A crash of our app still fails the test, because the page goes away.
+  // Android reads this setting when its configuration changes, so change something.
   adb('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1');
+  adb('shell', 'cmd', 'uimode', 'night', 'yes'); adb('shell', 'cmd', 'uimode', 'night', 'no');
   adb('install', '-r', apk);
   // A phone that has just started may still be joining Wi-Fi, and cannot reach this computer until it has.
   const online = async () => { try { return /Wifi is connected/i.test(await adbLater('shell', 'cmd wifi status')) && /^HTTP/.test(await adbLater('shell', `printf 'GET / HTTP/1.0\\r\\n\\r\\n' | timeout 5 nc 10.0.2.2 ${port}`)); } catch { return false; } };
   const since = Date.now(); while (!(await online())) { if (Date.now() - since > 90000) throw new Error('The phone never reached this computer over Wi-Fi: ' + adb('shell', 'cmd wifi status').slice(0, 300)); await wait(1000); }
   console.log(`    phone online after ${Math.round((Date.now() - since) / 1000)} s`);
   [device] = await _android.devices(); device.setDefaultTimeout(60000);
-  const shot = (n) => device.screenshot({ path: path.join(shots, n + '.png') });
+  const shot = async (n) => { await clearScreen(); await device.screenshot({ path: path.join(shots, n + '.png') }); };
   const attach = async () => {
     // Name this exact process: right after a restart the stopped one is still listed under the same package.
     const pid = adb('shell', 'pidof', PKG).trim();
@@ -57,7 +70,7 @@ try {
   const file = path.join(nas, 'Notes', 'From the phone.md');
   for (let i = 0; i < 40; i++) { try { if (/Typed/.test(readFileSync(file, 'utf8'))) break; } catch {} await wait(500); }
   assert.match(readFileSync(file, 'utf8'), /Typed/); step('note reaches the NAS as Markdown: ' + readdirSync(path.join(nas, 'Notes')).join(', '));
-  adb('shell', 'input', 'keyevent', '4'); await wait(500); adb('shell', 'input', 'keyevent', '4'); await wait(800);
+  await press('4'); await wait(500); await press('4'); await wait(800);
   await p.locator('.list').waitFor(); step('back button returns to the list');
   mkdirSync(path.join(nas, 'Notes/Work/Deep'), { recursive: true }); writeFileSync(path.join(nas, 'Notes/Work/Deep/From the NAS.md'), 'hello phone');
   p = await start(); // password must come back from the keystore
@@ -89,7 +102,7 @@ try {
   // The data address is only there to carry the read permission, which a real share sheet adds by itself.
   adb('shell', `am start -W -a android.intent.action.SEND -d ${uri} -t image/png --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -n ${PKG}/.MainActivity`);
   p = await attach(); await until(async () => (await title()) === 'holiday', 'shared picture'); await p.locator('.prose img[src^="blob:"]').waitFor(); await shot('9-shared-picture'); step('share: a picture starts the app and becomes a note');
-  adb('shell', 'input', 'keyevent', '3'); await wait(800); adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`); await wait(1500); await menu('All notes').catch(() => {}); assert.equal(await p.locator('.card', { hasText: 'holiday' }).count(), 1); step('share: reopening the app does not repeat it');
+  await press('3'); await wait(800); adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`); await wait(1500); await menu('All notes').catch(() => {}); assert.equal(await p.locator('.card', { hasText: 'holiday' }).count(), 1); step('share: reopening the app does not repeat it');
   await p.evaluate(() => dispatchEvent(new PopStateEvent('popstate', { state: { view: 'calendar' } }))); await p.locator('.days [aria-current=date]').waitFor(); await shot('10-calendar'); step('calendar opens');
   await p.evaluate(() => window.open('https://example.com/', '_blank', 'noopener')); await wait(4000);
   const top = adb('shell', 'dumpsys', 'activity', 'activities').split('\n').find((l) => /ResumedActivity/.test(l)) ?? ''; console.log('   ', top.trim());
@@ -97,6 +110,7 @@ try {
 } catch (e) {
   console.error('FAILED', e); process.exitCode = 1;
   await device?.screenshot({ path: path.join(shots, 'failure.png') }).catch(() => {});
+  console.log('messages on screen:', (() => { try { return stuck(adb('shell', 'dumpsys', 'window', 'windows')).join(', ') || 'none'; } catch { return 'unknown'; } })());
   console.log('app process:', (() => { try { return adb('shell', 'pidof', PKG).trim(); } catch { return 'not running'; } })());
   console.log(adb('logcat', '-d', '-t', '2000').split('\n').filter((l) => /Capacitor|AndroidRuntime|chromium|tansu/i.test(l)).slice(-60).join('\n'));
 }
