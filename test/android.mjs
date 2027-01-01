@@ -28,14 +28,14 @@ try {
   adb('install', '-r', apk);
   [device] = await _android.devices(); device.setDefaultTimeout(60000);
   const shot = (n) => device.screenshot({ path: path.join(shots, n + '.png') });
-  const start = async () => {
-    adb('shell', 'am', 'force-stop', PKG); adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`);
+  const attach = async () => {
     // Name this exact process: right after a restart the stopped one is still listed under the same package.
     const pid = adb('shell', 'pidof', PKG).trim();
     const page = await (await device.webView({ socketName: `webview_devtools_remote_${pid}` })).page(); page.setDefaultTimeout(20000);
     page.on('pageerror', (e) => { console.log('PAGE ERROR', e.message); process.exitCode = 1; });
-    await page.waitForSelector('.home'); return page;
+    await page.waitForSelector('.app'); return page;
   };
+  const start = async () => { adb('shell', 'am', 'force-stop', PKG); adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`); const page = await attach(); await page.waitForSelector('.home'); return page; };
   let p = await start(); await wait(1500); await shot('1-home'); step('starts');
   const menu = async (name) => { await p.getByRole('button', { name: 'Open menu' }).click(); await p.locator('.sidebar').getByRole('button', { name, exact: true }).click(); };
   await menu('Settings');
@@ -65,6 +65,19 @@ try {
   p = await start(); await menu('Settings'); await synced(); assert.equal(await ask().count(), 0); step('https: still trusted after a restart');
   const { port: same } = secure; await secure.stop(); secure = await startNas(nas, two, same);
   await p.getByRole('button', { name: 'Sync now' }).click(); await ask().getByText('The certificate of your NAS has changed').waitFor(); assert.equal(await ask().locator('code').innerText(), two.fingerprint); assert.equal(secure.requests, 0); await shot('7-changed'); step('https: stops when the certificate changes');
+  // Share from other apps: into the running app, then a picture that starts it.
+  const title = () => p.getByLabel('Title').inputValue(); const until = async (f, what) => { for (let i = 0; i < 40; i++) { if (await f().catch(() => false)) return; await wait(300); } throw new Error('Timed out: ' + what); };
+  adb('shell', `am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.SUBJECT 'Good read' --es android.intent.extra.TEXT 'https://example.com/a_(b)' -n ${PKG}/.MainActivity`);
+  await until(async () => (await title()) === 'Good read', 'shared link'); await p.locator('.prose a', { hasText: 'Good read' }).waitFor(); await shot('8-shared-link'); step('share: a link becomes a note');
+  writeFileSync(path.join(shots, 'pic.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+  adb('push', path.join(shots, 'pic.png'), '/sdcard/Pictures/holiday.png'); adb('shell', 'content', 'call', '--uri', 'content://media', '--method', 'scan_file', '--arg', '/sdcard/Pictures/holiday.png');
+  const row = adb('shell', `content query --uri content://media/external/images/media --projection _id:_display_name`).split('\n').find((l) => l.includes('holiday.png')) ?? ''; const uri = `content://media/external/images/media/${/_id=(\d+)/.exec(row)?.[1]}`; console.log('   ', uri);
+  adb('shell', 'am', 'force-stop', PKG);
+  // The data address is only there to carry the read permission, which a real share sheet adds by itself.
+  adb('shell', `am start -W -a android.intent.action.SEND -d ${uri} -t image/png --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -n ${PKG}/.MainActivity`);
+  p = await attach(); await until(async () => (await title()) === 'holiday', 'shared picture'); await p.locator('.prose img[src^="blob:"]').waitFor(); await shot('9-shared-picture'); step('share: a picture starts the app and becomes a note');
+  adb('shell', 'input', 'keyevent', '3'); await wait(800); adb('shell', 'am', 'start', '-W', '-n', `${PKG}/.MainActivity`); await wait(1500); await menu('All notes').catch(() => {}); assert.equal(await p.locator('.card', { hasText: 'holiday' }).count(), 1); step('share: reopening the app does not repeat it');
+  await p.evaluate(() => dispatchEvent(new PopStateEvent('popstate', { state: { view: 'calendar' } }))); await p.locator('.days [aria-current=date]').waitFor(); await shot('10-calendar'); step('calendar opens');
   await p.evaluate(() => window.open('https://example.com/', '_blank', 'noopener')); await wait(4000);
   const top = adb('shell', 'dumpsys', 'activity', 'activities').split('\n').find((l) => /ResumedActivity/.test(l)) ?? ''; console.log('   ', top.trim());
   assert(!top.includes(PKG)); step('links open outside the app');

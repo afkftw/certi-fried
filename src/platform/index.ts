@@ -8,7 +8,12 @@ export interface Certificate { host: string; fingerprint: string; name: string; 
 /** The server's certificate is not trusted. The user may approve exactly this one. */
 export class CertificateError extends Error { constructor(message: string, public certificate: Certificate) { super(message); } }
 interface Trust { accept(host: string, fingerprint: string): Promise<boolean>; list(): Promise<Certificate[]>; forget(host: string): Promise<void> }
+export interface Clip { url: string; title: string; markdown: string; notebook: string; tags: string[]; files: { url: string; ext: string; data: Uint8Array }[] }
+export interface ClipperState { on: boolean; code: string; error: string }
+export interface Shared { title: string; text: string; files: { name: string; type: string }[] }
 interface DesktopBridge {
+  clipper: { get(): Promise<ClipperState>; set(on: boolean): Promise<ClipperState>; renew(): Promise<ClipperState> };
+  onAsk(f: (type: string, data: unknown) => Promise<unknown>): void;
   trust: Trust;
   update: { get(): Promise<UpdateState>; check(): Promise<void>; download(): Promise<void>; install(): Promise<void>; listen(f: (s: UpdateState) => void): void };
   http(r: { method: string; url: string; headers: Record<string, string>; body?: Uint8Array }): Promise<HttpResponse | { error: string; certificate?: Certificate }>;
@@ -19,6 +24,9 @@ interface DesktopBridge {
   fs<T>(op: string, ...args: unknown[]): Promise<FsReply<T>>;
 }
 interface NativePlugin {
+  takeShared(): Promise<{ shared?: Shared }>;
+  readShared(o: { index: number }): Promise<{ data: string }>;
+  addListener(event: 'shared', f: () => void): Promise<{ remove(): Promise<void> }>;
   http(r: { method: string; url: string; headers: Record<string, string>; body?: string }): Promise<{ status: number; headers: Record<string, string>; body: string }>;
   trustAccept(o: { host: string; fingerprint: string }): Promise<{ ok: boolean }>;
   trustList(): Promise<{ list: Certificate[] }>;
@@ -109,6 +117,21 @@ function androidUpdates(): DesktopBridge['update'] {
   return api;
 }
 export const updates = desktop?.update ?? (kind === 'android' ? androidUpdates() : undefined);
+export const clipper = desktop?.clipper;
+/** Answers the web clipper. */
+export function onClipper(h: { notebooks: () => string[]; clip: (c: Clip) => Promise<void> }) {
+  desktop?.onAsk(async (type, data) => { if (type === 'notebooks') return h.notebooks(); if (type === 'clip') return h.clip(data as Clip); throw new Error('Unknown request'); });
+}
+/** Calls back with whatever other Android apps share with this one, also when that is what started the app. */
+export function onShared(f: (s: Shared, read: (index: number) => Promise<Uint8Array>) => Promise<void>) {
+  if (kind !== 'android') return;
+  let busy = Promise.resolve();
+  const take = () => { busy = busy.then(async () => {
+    const { shared } = await native.takeShared();
+    if (shared) await f(shared, async (index) => fromBase64((await native.readShared({ index })).data));
+  }).catch(() => {}); };
+  void native.addListener('shared', take); take();
+}
 export const pickFolder = () => desktop?.pickFolder() ?? Promise.resolve(null);
 export const currentFolder = () => desktop?.folder() ?? Promise.resolve(null);
 

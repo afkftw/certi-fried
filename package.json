@@ -1,7 +1,7 @@
 {
   "name": "certi-fried",
   "productName": "Certi-Fried",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Nested Markdown notes, synced through your own NAS",
   "author": "Certi-Fried",
@@ -16,6 +16,7 @@
     "dist:win": "npm run build && electron-builder --win",
     "android:sync": "npm run build && cap sync android",
     "dist:android": "npm run android:sync && cd android && ./gradlew assembleDebug",
+    "clipper": "node scripts/clipper.mjs",
     "test:app": "npm run build && node test/e2e.mjs"
   },
   "dependencies": {
@@ -28,6 +29,8 @@
     "@capacitor/core": "^9.2.1",
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/share": "^9.0.3",
+    "@joplin/turndown-plugin-gfm": "^1.0.73",
+    "@mozilla/readability": "^0.6.0",
     "@tiptap/core": "^3.35.3",
     "@tiptap/extension-highlight": "^3.35.3",
     "@tiptap/extension-image": "^3.35.3",
@@ -41,6 +44,7 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "@types/turndown": "^5.0.6",
     "@vitejs/plugin-react": "^6.4.0",
     "electron": "^45.8.3",
     "electron-builder": "^26.18.0",
@@ -50,6 +54,7 @@
     "playwright": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "turndown": "^7.2.5",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2",

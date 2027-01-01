@@ -1,12 +1,15 @@
 import { inNotebook, newId, now, withAncestors, type BaseEntry, type Note } from './model';
 import { ATTACH, INBOX, META, TRASH, attachmentRefs, dirOf, matchesName, parseFile, safeName, safePath, serialize, sha } from './markdown';
 import { ChangedError, type Remote } from './remote';
+import { HISTORY, historyFile, historyKey, KEEP, parseHistoryFile, writeVersion, type Version, type VersionRef } from './history';
 
 export interface SyncState {
   /** Identifies the remote folder these entries belong to. */
   vault: string;
   base: Record<string, BaseEntry>;
   dirs: string[];
+  /** History on the NAS whose note was missing last time. Removed when it still is. */
+  orphans?: string[];
 }
 export const emptyState = (): SyncState => ({ vault: '', base: {}, dirs: [] });
 
@@ -24,6 +27,13 @@ export interface Local {
   writeAttachment(name: string, data: Uint8Array): Promise<void>;
   loadState(): Promise<SyncState>;
   saveState(s: SyncState): Promise<void>;
+  /** Earlier versions of notes. Every version is one file that never changes, so they cannot conflict. */
+  history?: {
+    refs(): Promise<VersionRef[]>;
+    read(id: string, at: string): Promise<Version | undefined>;
+    /** File names now on the NAS. Their text is only fetched when someone looks at it. */
+    there(files: string[]): Promise<void>;
+  };
 }
 
 export interface SyncResult { up: number; down: number; removed: number; conflicts: number; imported: number }
@@ -101,6 +111,7 @@ export async function sync(local: Local, remote: Remote, device: string): Promis
     return r.note;
   };
 
+  const deleted = new Set<string>();
   const taken = new Set(listing.files.map((f) => f.path.toLowerCase()));
 
   const pathFor = (n: Note, current?: string) => {
@@ -147,7 +158,7 @@ export async function sync(local: Local, remote: Remote, device: string): Promis
     if (!l && !r) { delete base[id]; return; }
     if (!l && r) {
       if (b && r.hash === b.hash && r.path === b.path) { // deleted for good here
-        await remote.remove(r.path, r.sig); delete base[id]; res.removed++;
+        await remote.remove(r.path, r.sig); delete base[id]; deleted.add(id); res.removed++;
       } else await pull(r, id);
       return;
     }
@@ -201,6 +212,7 @@ export async function sync(local: Local, remote: Remote, device: string): Promis
 
   await syncFolders();
   await fetchAttachments();
+  await syncHistory();
   await local.saveState(state);
   return res;
 
@@ -228,6 +240,46 @@ export async function sync(local: Local, remote: Remote, device: string): Promis
     const gone = new Set([...before].filter((d) => !mine.has(d)));
     if (added.length || gone.size) await local.setNotebooks([...new Set([...local.notebooks().filter((d) => !gone.has(d)), ...added])].sort());
     state.dirs = after;
+  }
+
+  async function syncHistory() {
+    if (!local.history) return;
+    const keys = new Map<string, string>();
+    for (const n of local.notes()) keys.set(n.id, await historyKey(n.id));
+    const live = new Set(keys.values());
+    const gone = new Set(await Promise.all([...deleted].map(historyKey)));
+    const sigs = new Map(listing.files.filter((f) => f.path.startsWith(HISTORY + '/')).map((f) => [f.path.slice(HISTORY.length + 1), f.sig]));
+    const byKey = new Map<string, Set<string>>();
+    const add = (key: string, name: string) => { const s = byKey.get(key) ?? new Set(); s.add(name); byKey.set(key, s); };
+    for (const name of sigs.keys()) { const p = parseHistoryFile(name); if (p) add(p.key, name); }
+
+    let budget = 200; // the rest follows with the next sync
+    const mine = new Map<string, VersionRef[]>();
+    for (const v of await local.history.refs()) if (keys.has(v.id)) mine.set(v.id, [...(mine.get(v.id) ?? []), v]);
+    for (const [id, refs] of mine) {
+      const key = keys.get(id)!;
+      const known = [...(byKey.get(key) ?? [])].map((n) => parseHistoryFile(n)!);
+      const hashes = new Set(known.map((k) => k.hash));
+      const oldest = known.length >= KEEP ? known.map((k) => k.at).sort().at(-KEEP)! : '';
+      for (const v of refs) {
+        if (hashes.has(v.hash) || v.at < oldest || budget <= 0) continue;
+        const full = await local.history.read(id, v.at);
+        if (!full) continue;
+        const name = historyFile(key, v);
+        await ensureDir(HISTORY);
+        await attempt(async () => { sigs.set(name, await remote.write(`${HISTORY}/${name}`, enc.encode(writeVersion(full)), null)); add(key, name); hashes.add(v.hash); budget--; });
+      }
+    }
+    const orphans: string[] = [];
+    const drop = async (key: string, name: string) => { await attempt(async () => { await remote.remove(`${HISTORY}/${name}`, sigs.get(name)); byKey.get(key)!.delete(name); }); };
+    for (const [key, names] of byKey) {
+      if (live.has(key)) for (const n of [...names].sort().slice(0, -KEEP)) await drop(key, n);
+      // Another device may be adding this very note, so only act when it is missing twice in a row.
+      else if (gone.has(key) || state.orphans?.includes(key)) for (const n of [...names]) await drop(key, n);
+      else orphans.push(key);
+    }
+    state.orphans = orphans;
+    await local.history.there([...byKey.values()].flatMap((s) => [...s]));
   }
 
   async function fetchAttachments() {

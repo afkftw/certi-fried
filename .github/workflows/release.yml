@@ -23,6 +23,9 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx electron-builder ${{ matrix.target }} --publish never -c.publish.provider=github -c.publish.owner=${{ github.repository_owner }} -c.publish.repo=${{ github.event.repository.name }}
+      - name: Build the web clipper
+        if: runner.os == 'Linux'
+        run: node scripts/clipper.mjs --zip
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}
@@ -31,6 +34,7 @@ jobs:
             release/*.deb
             release/*.exe
             release/*.blockmap
+            release/*.zip
             release/latest*.yml
   android:
     runs-on: ubuntu-latest
@@ -95,8 +99,26 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: phone-screenshots, path: shots }
+  desktop-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run build && node scripts/clipper.mjs --zip && mkdir -p shots
+      - name: Allow the test app's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: xvfb-run -a node test/features.mjs shots
+      - run: xvfb-run -a node test/clipper.mjs firefox shots
+      - run: xvfb-run -a node test/clipper.mjs chromium shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: desktop-screenshots, path: shots }
   publish:
-    needs: [build, android, android-test]
+    needs: [build, android, android-test, desktop-test]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions: { contents: write }

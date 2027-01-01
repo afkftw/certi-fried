@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, Folder, Maximize2, Minimize2, Pin, Star, X } from 'lucide-react';
-import { store, useStore, type Version } from '../core/store';
+import { store, useStore, type Version, type VersionItem } from '../core/store';
+import { diff } from '../core/history';
 import { attachmentRefs, serialize, safeName } from '../core/markdown';
 import { buildTree, plainText, TEMPLATES, type Note } from '../core/model';
 import { validEvent } from '../core/ifttt';
@@ -134,18 +135,36 @@ function LinkDialog({ note, onClose }: { note: Note; onClose: () => void }) {
 }
 
 function History({ note, onClose }: { note: Note; onClose: () => void }) {
-  const [list, setList] = useState<Version[] | null>(null);
-  const [i, setI] = useState(0);
+  const [list, setList] = useState<VersionItem[] | null>(null);
+  const [pick, setPick] = useState(0);
+  const [v, setV] = useState<Version | null>(null);
+  const [problem, setProblem] = useState('');
+  const [changes, setChanges] = useState(true);
   useEffect(() => { void store.versions(note.id).then(setList); }, [note.id]);
-  const v = list?.[i];
+  const item = list?.[pick];
+  useEffect(() => {
+    let live = true;
+    setV(null); setProblem('');
+    if (item) store.version(note.id, item).then((x) => { if (live) setV(x); }, (e) => { if (live) setProblem((e as Error).message); });
+    return () => { live = false; };
+  }, [item]);
+  const lines = v && changes ? diff(v.body, note.body) : null;
   return (
     <Dialog title="Version history" wide onClose={onClose}>
-      {!list?.length ? <p className="muted">No earlier versions yet. Certi-Fried keeps one at most every ten minutes while you edit, on this device.</p> : <div className="history">
-        <div className="pick-list">{list.map((x, k) => <button type="button" key={x.at} className={k === i ? 'on' : ''} onClick={() => setI(k)}>{new Date(x.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</button>)}</div>
-        <pre>{v!.title}{'\n\n'}{v!.body}</pre>
+      {!list ? null : !list.length ? <p className="muted">No earlier versions yet. Certi-Fried keeps one at most every ten minutes while you edit, and before a lot of text is removed.</p> : <div className="history">
+        <div className="pick-list">{list.map((x, k) => <button type="button" key={x.at + x.hash} className={k === pick ? 'on' : ''} aria-current={k === pick || undefined} onClick={() => setPick(k)}>{new Date(x.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}{!x.here && <small>From another device</small>}</button>)}</div>
+        <div>
+          <div className="seg"><button type="button" aria-pressed={changes} onClick={() => setChanges(true)}>Changes since</button><button type="button" aria-pressed={!changes} onClick={() => setChanges(false)}>Full text</button></div>
+          {problem ? <p className="warn">{problem}</p> : !v ? <p className="muted">Loading…</p> : lines
+            ? <div className="diff" role="group" aria-label="Changes">{v.title !== note.title && <><del>{v.title || 'Untitled'}</del><ins>{note.title || 'Untitled'}</ins></>}
+              {lines.every((l) => l.kind === 'same') && v.title === note.title && <p className="muted">Same as the note now.</p>}
+              {lines.map((l, k) => (l.kind === 'del' ? <del key={k}>{l.text || ' '}</del> : l.kind === 'add' ? <ins key={k}>{l.text || ' '}</ins> : <span key={k}>{l.text || ' '}</span>))}</div>
+            : <pre>{v.title}{'\n\n'}{v.body}</pre>}
+          {lines && <p className="muted">Crossed out: only in the older version. Highlighted: added since.</p>}
+        </div>
       </div>}
       <div className="row end"><button type="button" className="btn" onClick={onClose}>Close</button>
-        {v && !note.trashed && <button type="button" className="btn primary" onClick={async () => { await store.create({ title: `${note.title || 'Untitled'} (before restore)`, body: note.body, notebook: note.notebook, tags: note.tags }); await store.edit(note.id, { title: v.title, body: v.body }); toast('Restored. The version you replaced was kept as a separate note.'); onClose(); }}>Restore this version</button>}</div>
+        {v && !note.trashed && <button type="button" className="btn primary" onClick={async () => { await store.restoreVersion(note.id, v); toast('Restored. What you had before is in the version history.'); onClose(); }}>Restore this version</button>}</div>
     </Dialog>
   );
 }

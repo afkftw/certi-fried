@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { store, useStore, type Settings as Prefs } from '../core/store';
 import { newId } from '../core/model';
+import { safePath } from '../core/markdown';
 import { cleanKey, validEvent, type Rule } from '../core/ifttt';
 import { currentFolder, getSecret, kind, pickFolder, setSecret } from '../platform';
 import { confirm, toast, when } from './bits';
 import { UpdateSection } from './Update';
 import { AskTrust, TrustedList } from './Trust';
+import { ClipperSection } from './Clipper';
 
 const NOT_KEPT = 'No system keyring was found, so this is only remembered until Certi-Fried closes.';
 
@@ -82,11 +84,15 @@ export function Settings() {
         {!!iftttLog.length && <details><summary>Recent activity</summary><ul className="log">{iftttLog.map((l, i) => <li key={i} className={l.ok ? '' : 'bad'}><span>{l.title} → {l.event}</span><small>{l.message}, {when(l.at)}</small></li>)}</ul></details>}
       </section>
 
+      <ClipperSection />
+
       <section className="widget"><h2>This device</h2>
         <label className="field"><span>Your name, for the greeting</span><input value={s.name} onChange={(e) => void store.set({ name: e.target.value })} /></label>
         <label className="field"><span>Device name, for conflict copies</span><input value={s.device} onChange={(e) => void store.set({ device: e.target.value.replace(/[\\/]/g, '-') })} /></label>
         <label className="field"><span>Appearance</span><select value={s.theme} onChange={(e) => void store.set({ theme: e.target.value as Prefs['theme'] })}><option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-        <p className="muted">Keyboard: Ctrl+N new note, Ctrl+K search, Ctrl+S sync now.</p>
+        <label className="field"><span>Notebook for daily notes</span><input defaultValue={s.daily} key={s.daily} onBlur={(e) => void store.set({ daily: safePath(e.target.value) || 'Daily' })} /></label>
+        <p className="muted">A note called “Daily note” in the “Templates” notebook becomes the starting point for each day.</p>
+        <p className="muted">Keyboard: Ctrl+N new note, Ctrl+D today’s note, Ctrl+K search, Ctrl+S sync now.</p>
       </section>
       <UpdateSection />
     </div>

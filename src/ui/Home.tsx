@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Folder, Plus } from 'lucide-react';
+import { ArrowDown, ArrowUp, CalendarDays, Folder, Plus } from 'lucide-react';
 import { store, useStore, type WidgetId } from '../core/store';
 import { buildTree, inNotebook, SCRATCH_ID, tasksOf, toggleTask, type Note } from '../core/model';
 import { Card, visible, type Go } from './App';
@@ -29,7 +29,7 @@ export function Home({ go, create }: { go: Go; create: (p?: Partial<Note>) => Pr
   const move = (i: number, by: number) => { const w = [...settings.widgets]; const [x] = w.splice(i, 1); w.splice(i + by, 0, x); void store.set({ widgets: w }); };
   return (
     <div className="home">
-      <header><div><h1>{hello}</h1><p>{new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</p></div><button type="button" className="btn" onClick={() => setEdit(true)}>Customize</button></header>
+      <header><div><h1>{hello}</h1><p>{new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</p></div><button type="button" className="btn" onClick={async () => go({ view: 'notes', note: await store.today() })}><CalendarDays size={17} />Today’s note</button><button type="button" className="btn" onClick={() => setEdit(true)}>Customize</button></header>
       <div className="grid">{settings.widgets.filter((w) => w.on).map((w) => <section key={w.id} className={`widget w-${w.id}`} aria-label={NAMES[w.id]}><h2>{NAMES[w.id]}</h2>{body[w.id]()}</section>)}</div>
       {edit && <Dialog title="Customize Home" onClose={() => setEdit(false)}>
         <ul className="sorter">{settings.widgets.map((w, i) => <li key={w.id}><label><input type="checkbox" checked={w.on} onChange={() => void store.set({ widgets: settings.widgets.map((x) => (x.id === w.id ? { ...x, on: !x.on } : x)) })} />{NAMES[w.id]}</label>

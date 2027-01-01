@@ -1,12 +1,14 @@
 import { useSyncExternalStore } from 'react';
-import { CertificateError, currentFolder, FolderRemote, getSecret, http, kind, type Certificate } from '../platform';
+import { CertificateError, type Clip, type Shared, currentFolder, FolderRemote, getSecret, http, kind, type Certificate } from '../platform';
 import { db } from './db';
 import { eligible, matches, payload, QUIET_MS, send, type LogLine, type Outgoing, type Pending, type Rule } from './ifttt';
-import { inNotebook, leaf, makeNote, newId, now, SCRATCH_ID, type Note } from './model';
+import { inNotebook, leaf, makeNote, newId, now, SCRATCH_ID, TEMPLATES, type Note } from './model';
 import { safePath } from './markdown';
 import type { Remote } from './remote';
 import { emptyState, sync, type Local, type SyncResult, type SyncState } from './sync';
 import { WebDav } from './webdav';
+import { dailyDay, dailyId, dayOf } from './daily';
+import { HISTORY, historyFile, historyKey, KEEP, parseHistoryFile, readVersion, versionHash, worthKeeping, type Version, type VersionRef } from './history';
 
 export type WidgetId = 'recent' | 'scratch' | 'tasks' | 'pinned' | 'notebooks' | 'tags';
 export interface Settings {
@@ -18,13 +20,16 @@ export interface Settings {
   widgets: { id: WidgetId; on: boolean }[];
   sort: 'updated' | 'created' | 'title';
   shortcuts: string[];
+  /** Notebook for daily notes. */
+  daily: string;
 }
 const DEFAULTS: Settings = {
   device: { desktop: 'computer', android: 'phone', web: 'browser' }[kind], theme: 'system', name: '',
-  sync: { mode: 'off', url: '', user: '', minutes: 5 }, rules: [], sort: 'updated', shortcuts: [],
+  sync: { mode: 'off', url: '', user: '', minutes: 5 }, rules: [], sort: 'updated', shortcuts: [], daily: 'Daily',
   widgets: (['recent', 'scratch', 'tasks', 'pinned', 'notebooks', 'tags'] as const).map((id) => ({ id, on: true })),
 };
-export interface Version { at: string; title: string; body: string }
+export type { Version } from './history';
+export interface VersionItem { at: string; hash: string; here: boolean }
 export interface SyncStatus { state: 'off' | 'idle' | 'busy' | 'error'; message: string; at?: string; certificate?: Certificate }
 
 class Store {
@@ -40,6 +45,7 @@ class Store {
   private syncTimer?: ReturnType<typeof setTimeout>;
   private running?: Promise<void>;
   private sending = false;
+  private refs?: Map<string, VersionRef[]>;
 
   subscribe = (f: () => void) => { this.subs.add(f); return () => { this.subs.delete(f); }; };
   snapshot = () => this.rev;
@@ -79,7 +85,7 @@ class Store {
   async edit(id: string, patch: Partial<Note>) {
     const old = this.notes.get(id);
     if (!old || Object.entries(patch).every(([k, v]) => JSON.stringify(old[k as keyof Note]) === JSON.stringify(v))) return;
-    if (patch.body !== undefined && patch.body !== old.body) await this.keepVersion(old);
+    if (patch.body !== undefined && patch.body !== old.body) await this.keepVersion(old, patch.body);
     const current = this.notes.get(id);
     if (!current) return;
     await this.write({ ...current, ...patch, updated: now() });
@@ -94,7 +100,7 @@ class Store {
   trash(id: string) { return this.edit(id, { trashed: true, pinned: false }); }
   restore(id: string) { return this.edit(id, { trashed: false }); }
   async purge(ids: string[]) {
-    for (const id of ids) { this.notes.delete(id); delete this.pending[id]; await db.del('notes', id); await db.del('versions', id); }
+    for (const id of ids) { this.notes.delete(id); delete this.pending[id]; await db.del('notes', id); await db.del('versions', id); this.refs?.delete(id); }
     this.changed();
     this.syncSoon();
   }
@@ -105,15 +111,57 @@ class Store {
   }
 
   // --- history -----------------------------------------------------------
-  private async keepVersion(n: Note) {
-    if (!n.body.trim()) return;
+  private async keepVersion(n: Note, next: string, always = false) {
     const list = (await db.get<Version[]>('versions', n.id)) ?? [];
     const last = list.at(-1);
-    if (last && Date.now() - +new Date(last.at) < 10 * 60_000) return;
-    list.push({ at: now(), title: n.title, body: n.body });
-    await db.put('versions', n.id, list.slice(-50));
+    if (!worthKeeping(n, next, always && last ? { ...last, at: new Date(0).toISOString() } : last)) return;
+    const v = { at: now(), title: n.title, body: n.body, hash: await versionHash(n) };
+    const kept = [...list, v].slice(-KEEP);
+    await db.put('versions', n.id, kept);
+    this.refs?.set(n.id, await refsOf(n.id, kept));
   }
-  versions(id: string) { return db.get<Version[]>('versions', id).then((v) => (v ?? []).reverse()); }
+  private async allRefs() {
+    if (!this.refs) {
+      const refs = new Map<string, VersionRef[]>();
+      for (const id of await db.keys('versions')) refs.set(id, await refsOf(id, (await db.get<Version[]>('versions', id)) ?? []));
+      this.refs = refs;
+    }
+    return this.refs;
+  }
+  /** Newest first: what this device kept, plus what other devices left on the NAS. */
+  async versions(id: string): Promise<VersionItem[]> {
+    const mine = (await this.allRefs()).get(id) ?? [];
+    const key = await historyKey(id);
+    const have = new Set(mine.map((v) => v.hash));
+    const theirs = ((await db.get<string[]>('kv', 'history')) ?? []).flatMap((f) => { const p = parseHistoryFile(f); return p && p.key === key && !have.has(p.hash) ? [p] : []; });
+    return [...mine.map(({ at, hash }) => ({ at, hash, here: true })), ...theirs.map(({ at, hash }) => ({ at, hash, here: false }))].sort((a, b) => b.at.localeCompare(a.at));
+  }
+  async version(id: string, v: VersionItem): Promise<Version> {
+    if (v.here) { const x = (await db.get<Version[]>('versions', id))?.find((y) => y.at === v.at); if (x) return x; }
+    const data = await (await this.remote()).read(`${HISTORY}/${historyFile(await historyKey(id), v)}`);
+    if (!data) throw new Error('This version is no longer on the NAS.');
+    return readVersion(v.at, new TextDecoder().decode(data));
+  }
+  /** What was there before the restore becomes a version itself, so a restore can be undone the same way. */
+  async restoreVersion(id: string, v: Version) {
+    const n = this.notes.get(id);
+    if (!n) return;
+    await this.keepVersion(n, v.body, true);
+    await this.edit(id, { title: v.title, body: v.body });
+  }
+
+  // --- daily notes -------------------------------------------------------
+  daily(day: string) {
+    const all = [...this.notes.values()].filter((n) => dailyDay(n, this.settings.daily) === day);
+    return all.find((n) => !n.trashed) ?? all[0];
+  }
+  async openDaily(day: string) {
+    const n = this.daily(day);
+    if (n) { if (n.trashed) await this.restore(n.id); return n.id; }
+    const template = [...this.notes.values()].find((t) => !t.trashed && inNotebook(t.notebook, TEMPLATES) && /^daily( notes?)?$/i.test(t.title.trim()));
+    return (await this.create({ id: dailyId(day), title: day, notebook: this.settings.daily, body: template?.body ?? '', tags: template?.tags ?? [] })).id;
+  }
+  today() { return this.openDaily(dayOf(new Date())); }
 
   // --- notebooks and tags ------------------------------------------------
   private async saveNotebooks(list: string[]) { this.notebooks = [...new Set(list)].sort(); this.changed(); await db.put('kv', 'notebooks', this.notebooks); }
@@ -131,7 +179,7 @@ class Store {
     const swap = (p: string) => (inNotebook(p, from) ? to + p.slice(from.length) : p);
     for (const n of [...this.notes.values()]) if (inNotebook(n.notebook, from)) await this.edit(n.id, { notebook: swap(n.notebook) });
     await this.saveNotebooks([...this.notebooks.map(swap), to]);
-    await this.set({ shortcuts: this.settings.shortcuts.map((s) => (s.startsWith('nb:') ? 'nb:' + swap(s.slice(3)) : s)), rules: this.settings.rules.map((r) => ({ ...r, notebook: swap(r.notebook) })) });
+    await this.set({ shortcuts: this.settings.shortcuts.map((s) => (s.startsWith('nb:') ? 'nb:' + swap(s.slice(3)) : s)), rules: this.settings.rules.map((r) => ({ ...r, notebook: swap(r.notebook) })), daily: swap(this.settings.daily) });
     this.syncSoon();
   }
   /** Notes inside go to the trash, not away. */
@@ -160,6 +208,35 @@ class Store {
     return file;
   }
   attachment(name: string) { return db.get<Uint8Array>('attachments', name); }
+
+  // --- from the browser and from other apps ------------------------------
+  async saveClip(c: Clip) {
+    let body = c.markdown;
+    for (const f of c.files) body = body.split(`](${f.url})`).join(`](_attachments/${await this.attach('x.' + f.ext, f.data)})`);
+    const from = c.url ? `Saved from [${new URL(c.url).host}](${c.url.replace(/\(/g, '%28').replace(/\)/g, '%29')})` : '';
+    await this.create({ title: c.title || 'Untitled', notebook: safePath(c.notebook), tags: [...new Set(c.tags.map((t) => t.replace(/^#/, '').trim()).filter(Boolean))], body: [from, body].filter(Boolean).join('\n\n'), extra: c.url ? { source: c.url } : {} });
+  }
+  /** Returns the new note, and the names of files that could not be read. */
+  async saveShared(s: Shared, read: (i: number) => Promise<Uint8Array>) {
+    const lost: string[] = []; const links: string[] = [];
+    for (const [i, f] of s.files.entries()) try {
+      const file = await this.attach(f.name, await read(i));
+      const label = f.name.replace(/[[\]]/g, '') || 'file';
+      links.push(`${f.type.startsWith('image/') ? '!' : ''}[${label}](_attachments/${file})`);
+    } catch { lost.push(f.name); }
+    const text = s.text.replace(/\r\n/g, '\n').trim();
+    const only = /^https?:\/\/\S+$/i.test(text) ? text : '';
+    const [line, ...rest] = text.split('\n');
+    let title = s.title.replace(/\s+/g, ' ').trim(); let body = text;
+    if (!title && only) title = new URL(only).host;
+    else if (!title && line && line.length <= 80) { title = line; body = rest.join('\n').trim(); }
+    if (only) body = `[${(s.title.trim() || only).replace(/[[\]\n]/g, ' ')}](${only.replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
+    // One line stays one line in Markdown.
+    else body = body.replace(/([^\n])\n(?!\n)/g, '$1  \n');
+    if (!title) title = s.files.length ? (s.files.length === 1 ? s.files[0].name.replace(/\.\w{1,8}$/, '') : `${s.files.length} shared files`) : 'Shared note';
+    if (!body && !links.length) return { note: null, lost };
+    return { note: await this.create({ title, body: [body, ...links].filter(Boolean).join('\n\n') }), lost };
+  }
 
   // --- settings ----------------------------------------------------------
   async set(patch: Partial<Settings>) {
@@ -194,8 +271,8 @@ class Store {
   private local: Local = {
     notes: () => [...this.notes.values()],
     get: (id) => this.notes.get(id),
-    put: async (n) => { const old = this.notes.get(n.id); if (old && old.body !== n.body) await this.keepVersion(old); await this.write(n); },
-    drop: async (id) => { this.notes.delete(id); this.changed(); await db.del('notes', id); },
+    put: async (n) => { const old = this.notes.get(n.id); if (old && old.body !== n.body) await this.keepVersion(old, n.body); await this.write(n); },
+    drop: async (id) => { this.notes.delete(id); this.refs?.delete(id); this.changed(); await db.del('notes', id); await db.del('versions', id); },
     notebooks: () => this.notebooks,
     setNotebooks: (l) => this.saveNotebooks(l),
     attachments: () => db.keys('attachments'),
@@ -203,6 +280,11 @@ class Store {
     writeAttachment: async (n, d) => { await db.put('attachments', n, d); dispatchEvent(new CustomEvent('tansu:attachment', { detail: n })); },
     loadState: async () => (await db.get<SyncState>('kv', 'sync')) ?? emptyState(),
     saveState: async (s) => { await db.put('kv', 'sync', s); },
+    history: {
+      refs: async () => [...(await this.allRefs()).values()].flat(),
+      read: async (id, at) => (await db.get<Version[]>('versions', id))?.find((v) => v.at === at),
+      there: async (files) => { await db.put('kv', 'history', files); },
+    },
   };
   forgetSync() { return db.put('kv', 'sync', emptyState()); }
 
@@ -272,6 +354,8 @@ class Store {
   }
   private log(l: LogLine) { this.iftttLog = [l, ...this.iftttLog].slice(0, 30); this.changed(); void db.put('kv', 'iftttLog', this.iftttLog); }
 }
+
+const refsOf = (id: string, list: Version[]): Promise<VersionRef[]> => Promise.all(list.map(async (v) => ({ id, at: v.at, hash: v.hash ?? (await versionHash(v)) })));
 
 function describe(r: SyncResult) {
   const parts = [r.up && `${r.up} sent`, r.down && `${r.down} received`, r.imported && `${r.imported} imported`, r.removed && `${r.removed} removed`, r.conflicts && `${r.conflicts} kept as conflict copies`].filter(Boolean);

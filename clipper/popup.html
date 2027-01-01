@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Save to Certi-Fried</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+<h1><img src="icon.png" alt="" width="22" height="22">Save to Certi-Fried</h1>
+<form id="pair" hidden>
+  <p>In Certi-Fried on this computer, open Settings, turn on the web clipper and copy its connection code.</p>
+  <label>Connection code<input id="code" autocomplete="off" spellcheck="false" required></label>
+  <button class="primary">Connect</button>
+</form>
+<form id="clip" hidden>
+  <label>Title<input id="title"></label>
+  <fieldset><legend>Save</legend>
+    <label><input type="radio" name="what" value="article">Article</label>
+    <label><input type="radio" name="what" value="selection">Selection</label>
+    <label><input type="radio" name="what" value="link">Link only</label>
+  </fieldset>
+  <label>Notebook<input id="notebook" list="notebooks" placeholder="Unfiled"></label><datalist id="notebooks"></datalist>
+  <label>Tags, separated by commas<input id="tags"></label>
+  <button class="primary" id="save">Save note</button>
+</form>
+<p id="status" role="status"></p>
+<button id="again" type="button" hidden>Try again</button>
+<button id="unpair" type="button" hidden>Use another connection code</button>
+<script src="popup.js"></script>
+</body></html>

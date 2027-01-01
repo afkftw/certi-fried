@@ -5,6 +5,8 @@ const { pathToFileURL } = require('node:url');
 const { makeFolder, CHANGED } = require('./folder.cjs');
 const { setupUpdates } = require('./updates.cjs');
 const { makeTrust } = require('./trust.cjs');
+const { makeClipper } = require('./clipper.cjs');
+const crypto = require('node:crypto');
 
 // The app was first called Tansu. Notes written then live in that folder, so keep using it where it exists.
 const oldData = path.join(app.getPath('appData'), 'Tansu');
@@ -120,6 +122,20 @@ else {
       }
     });
     createWindow();
+    const waiting = new Map();
+    const ask = (type, data) => new Promise((ok, no) => {
+      if (!win || win.isDestroyed()) return no(new Error('The Certi-Fried window is closed.'));
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => { waiting.delete(id); no(new Error('Certi-Fried is still starting. Try again in a moment.')); }, 20000);
+      waiting.set(id, (r) => { clearTimeout(timer); waiting.delete(id); if (r.error) no(new Error(r.error)); else ok(r.ok); });
+      win.webContents.send('ask', { id, type, data });
+    });
+    handle('answer', (id, r) => waiting.get(id)?.(r));
+    const clipper = makeClipper(() => readConfig().clipper, (c) => writeConfig({ clipper: c }), ask);
+    handle('clipper:get', () => clipper.state());
+    handle('clipper:set', (on) => clipper.set(on));
+    handle('clipper:renew', () => clipper.renew());
+    void clipper.start();
     const updates = setupUpdates((s) => { if (!win.isDestroyed()) win.webContents.send('update:state', s); });
     handle('update:get', () => updates.get());
     handle('update:check', () => updates.check());
