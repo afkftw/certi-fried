@@ -26,6 +26,8 @@ const launch = async (name) => {
   return { app, page };
 };
 const shot = async (page, n) => { if (shots) await page.screenshot({ path: path.join(shots, n + '.png') }); };
+/** Waits for the empty note, or what is typed next could still land in the one that was open. */
+const newNote = async (p) => { await p.keyboard.press('Control+n'); await p.waitForFunction(() => document.querySelector('.note .title')?.value === '' && !document.querySelector('.note .prose')?.textContent); };
 const nav = (page, name) => page.locator('.sidebar').getByRole('button', { name, exact: true }).click();
 const connect = async (page) => {
   await nav(page, 'Settings');
@@ -51,7 +53,7 @@ try {
   await p.locator('.list h1', { hasText: 'Garden shed' }).waitFor();
   step('nested notebooks');
   // write a note with every kind of formatting through the editor
-  await p.keyboard.press('Control+n');
+  await newNote(p);
   await p.getByLabel('Title').fill('Shed plan: phase 1/2');
   await p.keyboard.press('Enter');
   await p.keyboard.type('# Materials\nSome **bold** and *slanted* text\n[ ] Buy timber\nOrder roof felt\n');

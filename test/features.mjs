@@ -14,6 +14,8 @@ const launch = async (name) => {
   const p = await app.firstWindow(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => { console.log('PAGE ERROR', e.message); process.exitCode = 1; });
   await p.setViewportSize({ width: 1280, height: 860 }); await p.waitForSelector('.home'); await nav(p, 'Settings'); await p.getByLabel('Connect using').selectOption('folder'); return p;
 };
+/** Waits for the empty note, or what is typed next could still land in the one that was open. */
+const newNote = async (p) => { await p.keyboard.press('Control+n'); await p.waitForFunction(() => document.querySelector('.note .title')?.value === '' && !document.querySelector('.note .prose')?.textContent); };
 const nav = (p, name) => p.locator('.sidebar').getByRole('button', { name, exact: true }).click();
 const sync = async (p) => { await p.keyboard.press('Control+s'); await p.waitForTimeout(500); await p.locator('.sidebar .sync.idle').waitFor(); };
 const shot = (p, n) => (shots ? p.screenshot({ path: path.join(shots, n + '.png') }) : undefined);
@@ -25,7 +27,7 @@ try {
   await nav(a, 'Home'); await a.getByRole('button', { name: 'Today’s note' }).click();
   assert.equal(await a.getByLabel('Title').inputValue(), today); await a.locator('.prose').click(); await a.keyboard.type('Morning run'); await a.waitForTimeout(600); await sync(a);
   assert.match(readFileSync(path.join(nas, 'Daily', today + '.md'), 'utf8'), /id: daily-.*[\s\S]*Morning run/); step('today’s note is a dated file in Daily');
-  await a.keyboard.press('Control+n'); await a.getByLabel('Title').fill('Other note'); await a.waitForTimeout(300);
+  await newNote(a); await a.getByLabel('Title').fill('Other note'); await a.waitForTimeout(300);
   await nav(a, 'Calendar'); const day = (p, x) => p.locator(`[data-day="${x}"]`);
   assert.match(await day(a, today).getAttribute('aria-label'), /daily note, 1 note/); await a.locator('.card', { hasText: 'Morning run' }).waitFor(); await a.locator('.card', { hasText: 'Other note' }).waitFor(); await shot(a, 'f1-calendar');
   await a.getByRole('button', { name: 'Next month' }).click(); await a.locator('.days [aria-pressed=true]').focus(); await a.keyboard.press('ArrowLeft'); const other = await a.locator('.days [aria-pressed=true]').getAttribute('data-day');
@@ -33,7 +35,7 @@ try {
   await nav(a, 'Calendar'); await a.keyboard.press('Control+d'); assert.equal(await a.getByLabel('Title').inputValue(), today); await a.locator('.prose', { hasText: 'Morning run' }).waitFor(); step('calendar: counts, keyboard, other days, no duplicates');
   // history
   const long = Array.from({ length: 12 }, (_, i) => `Line ${i} of something worth keeping`).join('\n');
-  await a.keyboard.press('Control+n'); await a.getByLabel('Title').fill('Precious'); await a.getByRole('button', { name: 'Note actions' }).click(); await a.getByRole('menuitem', { name: 'Edit as Markdown' }).click();
+  await newNote(a); await a.getByLabel('Title').fill('Precious'); await a.getByRole('button', { name: 'Note actions' }).click(); await a.getByRole('menuitem', { name: 'Edit as Markdown' }).click();
   const md = a.getByLabel('Markdown', { exact: true }); await md.fill('first'); await md.fill(long); await md.fill('oops'); await a.waitForTimeout(400); await sync(a);
   assert.equal(readdirSync(path.join(nas, '_attachments/_history')).length >= 2, true);
   const b = await launch('b'); await sync(b); await nav(b, 'All notes'); await b.locator('.card', { hasText: 'Precious' }).click(); await b.locator('.prose', { hasText: 'oops' }).waitFor();
